@@ -152,7 +152,8 @@ extension Command {
 
         private func gone() {
             guard !isOver else { return }
-            var status: Int32 = 0; guard waitpid(pid, &status, WNOHANG) == pid else { return }
+            // The Mac can tell of the end a moment before the program can be collected, and it tells only once.
+            var status: Int32 = 0; if waitpid(pid, &status, WNOHANG) == 0 { queue.asyncAfter(deadline: .now() + 0.001) { [self] in gone() }; return }
             for _ in 0..<64 where !hasAll { var p = pollfd(fd: out.read.number, events: Int16(POLLIN), revents: 0); guard poll(&p, 1, 0) > 0 else { break }; read() }
             isOver = true; feed.write.close(); if !hasAll { reader?.cancel() }; watcher?.cancel(); reader = nil; watcher = nil; onEnd()
         }
