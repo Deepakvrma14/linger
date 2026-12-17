@@ -94,7 +94,7 @@ private func read(_ text: String) -> Look? { SQLText(text).statements.first.flat
     @Test func changesSomeValuesOfARow() {
         let row: [String: String?] = ["id": "7", "email": "a", "status": nil, "age": "3"]; func change(_ values: (String, String?)..., of r: [String: String?]? = nil, in t: Relation = users, by f: TableFacts? = nil) -> RowChange? { var c = RowChange(t, f ?? facts, row: r ?? row); for v in values { c?.set(v.0, to: v.1) }; return c }
         #expect(change(("status", "it's"))?.sql == "update users set status = 'it''s' where id = 7" && change(("email", nil))?.sql == "update users set email = null where id = 7" && change(("age", "4"))?.sql == "update users set age = 4 where id = 7" && change(("age", ""))?.sql == "update users set age = null where id = 7", "a number can't be an empty text")
-        let two = change(("status", "new"), ("age", "4"), ("status", "newer")); #expect(two?.sql == "update users set status = 'newer', age = 4 where id = 7" && two?.check == "select status, age from public.users where id = 7 for no key update" && two?.expected == [nil, "3"]); #expect(two?["status"] == .some("newer") && two?["email"] == nil && two?.fits(["id": "7"]) == true && two?.fits(["id": "8"]) == false && two?.fits(["email": "a"]) == false)
+        let two = change(("status", "new"), ("age", "4"), ("status", "newer")); #expect(two?.sql == "update users set status = 'newer', age = 4 where id = 7" && two?.check == "select status, age from public.users where id = 7" && two?.hold == "for no key update" && two?.expected == [nil, "3"]); #expect(two?["status"] == .some("newer") && two?["email"] == nil && two?.fits(["id": "7"]) == true && two?.fits(["id": "8"]) == false && two?.fits(["email": "a"]) == false)
         #expect(change(("age", "4"), ("age", "3"))?.isEmpty == true && change(("status", nil))?.isEmpty == true && two?.isEmpty == false, "as it was, so there is nothing to do")
         #expect(change(of: ["email": "a"]) == nil && change(by: TableFacts(columns: facts.columns)) == nil, "without knowing which row it is, there is nothing to write")
         var both = facts; both.primaryKey = ["id", "email"]; #expect(change(("age", "4"), in: audit, by: both)?.sql == "update audit.log set age = 4 where id = 7 and email = 'a'")
@@ -102,8 +102,8 @@ private func read(_ text: String) -> Look? { SQLText(text).statements.first.flat
     @Test func takesARowOutOrAddsOne() {
         let row: [String: String?] = ["id": "7", "email": "a", "status": nil], gone = RowChange(users, facts, row: row, kind: .gone), new = RowChange(users, facts, row: ["email": "a", "status": nil], kind: .new)
         #expect(gone?.sql == "delete from users where id = 7" && gone?.isEmpty == false && new?.sql == "insert into users (email, status) values ('a', null)" && new?.isEmpty == false && new?.fits(row) == false && new?.check == nil && new?.look == nil)
-        #expect(gone?.check == "select id, email, status from public.users where id = 7 for update" && gone?.expected == ["7", "a", nil], "whoever deletes a row has seen all of it")
-        var sure = gone; sure?.isSure = true; #expect(sure?.check == "select from public.users where id = 7 for update" && sure?.expected == [] && sure?.sql == gone?.sql)
+        #expect(gone?.check == "select id, email, status from public.users where id = 7" && gone?.hold == "for update" && gone?.told == ["id", "email", "status"] && gone?.expected == ["7", "a", nil], "whoever deletes a row has seen all of it")
+        var sure = gone; sure?.isSure = true; #expect(sure?.check == "select from public.users where id = 7" && sure?.told == [] && sure?.expected == [] && sure?.sql == gone?.sql)
         #expect(new == new && new != RowChange(users, facts, row: ["email": "a", "status": nil], kind: .new), "two that are the same in everything are still two")
     }
     @Test func isSentWithItsSchema() {

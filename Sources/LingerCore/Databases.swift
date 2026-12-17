@@ -28,6 +28,9 @@ public struct Database: Identifiable, Equatable, Sendable {
         return words.indices.contains { ["prod", "production", "prd", "live"].contains(words[$0]) && ($0 == 0 || !["pre", "non", "not"].contains(words[$0 - 1])) }
     }
 
+    /// The very same database, seen in the same way. Only how to get in can be different, such as the password.
+    public func leadsTo(_ other: Database) -> Bool { host == other.host && port == other.port && user == other.user && database == other.database && via == other.via && settings["search_path"] == other.settings["search_path"] }
+
     private var isLocal: Bool { ["localhost", "127.0.0.1", "::1"].contains(host) }
 
     /// Another one on the same server. It can be production, even when its server is called something else.

@@ -159,6 +159,9 @@ public struct SQLStatement: Sendable {
     /// `set transaction read only`, however it is written. At the end of a savepoint, the server forgets it again.
     private var setsTransaction: Bool { guard value(0) == "set" else { return false }; let i = ["local", "session"].contains(value(1)) ? 2 : 1; return value(i) == "transaction" || value(i).hasPrefix("transaction_") }
 
+    /// What is in the tables is the same afterwards. Whoever sets something for a transaction has to do that before anything is read in it.
+    public var leavesDataAlone: Bool { purpose == .begins || ["savepoint", "release"].contains(value(0)) || setsTransaction }
+
     /// Everything before it is kept for good with this one.
     public var isCommit: Bool { ["commit", "end"].contains(value(0)) || value(0) == "prepare" && value(1) == "transaction" }
 
@@ -170,7 +173,7 @@ public struct SQLStatement: Sendable {
         switch value(0) {
         case "insert", "update", "delete", "merge", "copy", "truncate", "begin", "start", "savepoint", "release", "explain", "show", "vacuum", "analyze", "analyse", "listen", "notify", "lock": return false
         case "select", "values", "table", "with": return verbs.isEmpty
-        default: return true
+        default: return !setsTransaction
         }
     }
 

@@ -66,7 +66,7 @@ If a server has several databases, the menu above the tables leads from one to t
 | Return, or a double-click | Change the value. Tab goes on to the next one. Nothing is sent yet |
 | ⌫ | Empties the chosen values, or deletes the rows that are chosen by their number. If rows in other tables would go with them, you are asked first |
 | ⌘S | Saves what you have changed, all of it or nothing. *Put Back* undoes that, except for deleted rows |
-| Esc, or ⌘Z | Takes back the last change |
+| Esc, or ⌘Z | Takes back the last change to what is on screen |
 | ⌘L | Write SQL. Return runs it, ⌥Return makes a new line, ↑ brings back earlier ones |
 | ⌘F | Search the rows |
 | ⌘C | Copy what is chosen. Right-click: as JSON, with names, as `insert` |
@@ -103,7 +103,8 @@ so is everything a database answers.
 - `Sources/LingerCore`: everything that can be tested without a screen. What a terminal is doing (`Activity`, `Shell`,
   what a chat is asking), who needs you (`Attention`), names and the saved list (`Terminal`, `Workspace`), suggestions
   (`Suggest`, `CommandLog`, `CommandGuide`), machines (`Machines`, `MachineScript`, `Pulse`), databases (`Databases`, `Catalog`,
-  `Look` for what is shown as SQL, `SQLText`, `SQLSuggest`, `Values`), chats, kept output, themes.
+  `Look` for what is shown as SQL, `RowChange` and `Waiting` for what isn't saved yet, `SQLText`, `SQLSuggest`, `Values`),
+  chats, kept output, themes.
 - `Sources/Linger`: the app. `Model` joins it all up, `TerminalController` runs one terminal, `MainWindow` holds the
   sidebar, the top line and the panes. For databases: `Browser` is what one of them shows, `Postgres` talks to the server,
   `BrowserView`, `Grid` and `SQLField` draw it.

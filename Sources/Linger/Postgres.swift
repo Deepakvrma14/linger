@@ -87,7 +87,10 @@ final class Postgres: @unchecked Sendable {
         var found: [String?]? = nil
         /// What goes along, when that is.
         var along: [Along] = []
-        var isTooSlow: Bool { code == "57014" && !wasStopped }
+        /// How many seconds it had, when that was up to us.
+        var limit: Double? = nil
+        /// The server can have a limit of its own. Someone there can also end it, and that is something else.
+        var isTooSlow: Bool { limit != nil || code == "57014" && !wasStopped && text.contains("timeout") }
         /// Codes of our own, about changes that have to hit one certain row.
         static let gone = "row gone", changed = "row changed", several = "several rows", refused = "row refused", more = "more rows"
         /// Stopped before it was even sent.
@@ -98,11 +101,11 @@ final class Postgres: @unchecked Sendable {
     enum Transaction: Sendable { case none, open, failed }
 
     private struct State { var link: OpaquePointer?, canceller: OpaquePointer?, transaction = Transaction.none, running = 0, stopped = 0, isClosing = false
-        /// Most things take several steps. These are about all of them together.
+        /// Most things take several steps. These are about all of them together. `stoppedWork`: that one, and everything that had been asked for before it.
         var work = 0, stoppedWork = 0
         /// They happen inside a transaction that someone has opened.
         var isInside = false
-        var isStopped: Bool { work != 0 && work == stoppedWork }
+        var isStopped: Bool { work != 0 && work <= stoppedWork }
     }
     private let library: PostgresLibrary
     private let queue = DispatchQueue(label: "linger.postgres", qos: .userInitiated)
@@ -119,9 +122,10 @@ final class Postgres: @unchecked Sendable {
     var isBusy: Bool { state.withLockUnchecked { $0.work != 0 } }
 
     private func work<T: Sendable>(_ body: @escaping @Sendable () -> Result<T, Problem>) async throws(Problem) -> T {
+        // It has its number from the moment it is asked for. So it can be stopped before it begins.
+        let number = Self.numbers.withLock { $0 += 1; return $0 }
         let r: Result<T, Problem> = await withCheckedContinuation { done in
             queue.async { [self] in
-                let number = Self.numbers.withLock { $0 += 1; return $0 }
                 state.withLockUnchecked { $0.work = number; $0.isInside = $0.transaction != .none }; let r = body(); state.withLockUnchecked { $0.work = 0 }
                 done.resume(returning: r)
             }
@@ -179,10 +183,10 @@ final class Postgres: @unchecked Sendable {
         if let link { library.finish(link) }
     }
 
-    /// Stops what is going on: the step that is running, and those that would come after it. Does nothing when nothing is.
+    /// Stops what is going on: the step that is running, and those that would come after it. Also what has been asked for and hasn't begun. Does nothing when nothing is.
     /// `isAsked`: someone wants that. Otherwise they have only gone elsewhere.
     func stop(isAsked: Bool = true) {
-        let (number, isInside) = state.withLockUnchecked { s in s.stopped = s.running; s.stoppedWork = s.work; return (s.running, s.isInside) }
+        let last = Self.numbers.withLock { $0 }, (number, isInside) = state.withLockUnchecked { s in s.stopped = s.running; s.stoppedWork = last; return (s.running, s.isInside) }
         guard number != 0 else { return }
         DispatchQueue.global(qos: .userInitiated).async { [self] in cancel(number) }
         // The server doesn't answer any more, so nothing can be stopped politely. An open transaction would end with the connection, so it gets more time, and no click puts it at risk.
@@ -234,9 +238,9 @@ final class Postgres: @unchecked Sendable {
         }
     }
 
-    /// A change of our own that has to hit exactly one row. `check` gets what stands there now and keeps it from changing, and that has to be what is expected.
-    /// `look` only asks whether the row is there.
-    struct Edit: Equatable, Sendable { var sql: String, check: String? = nil, expected: [String?] = [], look: String? = nil, table: UInt32 = 0, isDeletion = false }
+    /// A change of our own that has to hit exactly one row. `check` gets what stands there now, and that has to be what is expected. With `hold`, it can't change any more from then on.
+    /// `again`: at the end of a deletion, it tells what the row was like when it went. `look` only asks whether the row is there.
+    struct Edit: Equatable, Sendable { var sql: String, check: String? = nil, hold = "", expected: [String?] = [], again = "", look: String? = nil, table: UInt32 = 0, isDeletion = false }
     /// Rows that nobody has chosen, and that are deleted or changed because others are: by a link between the tables, or by a trigger.
     struct Along: Equatable, Sendable { var table: String, gone = 0, changed = 0 }
     /// Makes all of them, or none. `patience`: how long it waits for a row that someone else is changing.
@@ -244,61 +248,73 @@ final class Postgres: @unchecked Sendable {
     func edit(_ all: [Edit], along known: [Along]? = [], patience: Double = 10) async throws(Problem) -> [Answer] {
         try await work { [self] in
             guard transaction != .failed else { return .failure(.isBroken) }
-            let isInside = transaction == .open, isWatched = known != nil && all.contains(where: \.isDeletion); var done: [Answer] = [], hasBegun = false, before: [String: Tally] = [:], start = isInside ? "savepoint linger_run" : "begin; set local lock_timeout = \(Int(patience * 1000))"
-            let refused = Problem(text: "The database didn’t take this change.", hint: "A trigger or a rule there prevents it.", code: Problem.refused)
-            func wrong(_ n: Int, _ e: Edit) -> Problem {
-                guard n == 0 else { return Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
-                // Not every row that is there can be changed.
-                switch e.look.map({ tell($0) }) { case .success(let a)? where !a.rows.isEmpty: return refused; case .failure(let p)?: return p; default: return Problem(text: "This row isn’t there any more.", code: Problem.gone) }
-            }
-            func undo(_ p: Problem, _ i: Int?) -> Result<[Answer], Problem> {
-                var p = p; if isOpen, hasBegun { _ = tell(isInside ? Self.undo : "rollback", isLast: true) }
-                if p.code == "55P03" { p = Problem(text: "Someone else is changing this row right now. Try again in a moment.", code: p.code) }
-                p.index = i; return .failure(p)
-            }
-            /// Nil when all is well.
-            func check(_ e: Edit) -> Problem? {
-                let first = [start, e.check ?? ""].filter { !$0.isEmpty }.joined(separator: "; "); start = ""
-                guard !first.isEmpty else { return nil }
-                switch tell(first) {
-                case .failure(var p): p.position = nil; hasBegun = hasBegun || p.wasSent; return p
-                case .success(let a):
-                    hasBegun = true; guard e.check != nil else { return nil }
-                    guard a.rows.count == 1 else { return wrong(a.rows.count, e) }
-                    return a.rows[0] == e.expected ? nil : Problem(text: "Someone has changed this meanwhile.", code: Problem.changed, found: a.rows[0])
-                }
-            }
-            func make(_ e: Edit) -> Result<Answer, Problem> {
-                one(e.sql, .max).flatMap { a in let words = a.command.split(separator: " "), n = words.last.flatMap { Int($0) } ?? 0; return n == 1 ? .success(a) : .failure(n == 0 && words.first == "INSERT" ? refused : wrong(n, e)) }
-            }
-            // All rows that are to go have to be there at the beginning. One of them can take another one along.
-            for (i, e) in all.enumerated() where e.isDeletion { if let p = check(e) { return undo(p, i) } }
-            if isWatched { switch tally() { case .success(let t): before = t; case .failure(let p): return undo(p, nil) } }
-            for (i, e) in all.enumerated() {
-                if !e.isDeletion, let p = check(e) { return undo(p, i) }
-                switch make(e) {
-                case .success(let a): done.append(a)
-                case .failure(let p) where p.code == Problem.gone && e.isDeletion && all[..<i].contains(where: \.isDeletion): done.append(Answer())
-                case .failure(let p): return undo(p, i)
-                }
-            }
-            guard !all.isEmpty else { return .success([]) }
-            if isWatched, let known {
-                switch tally() {
-                case .failure(let p): return undo(p, nil)
-                case .success(let now):
-                    let along = Self.along(before, now, all); done[done.count - 1].along = along
-                    if !along.allSatisfy({ a in known.contains { $0.table == a.table && $0.gone >= a.gone && $0.changed >= a.changed } }) {
-                        let mine = all.indices.filter { all[$0].isDeletion }; return undo(Problem(text: "Other rows go along with this.", code: Problem.more, along: along), mine.count == 1 ? mine[0] : nil)
-                    }
-                }
-            }
-            // From here on there is no way back, so this is the last moment to stop.
-            if state.withLockUnchecked({ $0.isStopped }) { _ = tell(isInside ? Self.undo : "rollback", isLast: true); return .failure(.stopped) }
-            // Some rules are only checked here, and then nothing is kept.
-            if case .failure(var p) = tell(isInside ? Self.keep : "commit", isLast: true) { p.isUnknown = p.isLost && !isInside; return .failure(p) }
-            return .success(done)
+            var mayHold = true
+            let r = edit(all, known, patience, &mayHold)
+            return mayHold ? r : edit(all, known, patience, &mayHold)
         }
+    }
+    /// `mayHold`: someone can be allowed to delete a row and not to change it, and then it can't be held either. That only turns out on the way. Such a row is looked at once more when it goes.
+    private func edit(_ all: [Edit], _ known: [Along]?, _ patience: Double, _ mayHold: inout Bool) -> Result<[Answer], Problem> {
+        let isInside = transaction == .open, isWatched = known != nil && all.contains(where: \.isDeletion), holds = mayHold; var done: [Answer] = [], hasBegun = false, before: [String: Tally] = [:], start = isInside ? "savepoint linger_run" : "begin; set local lock_timeout = \(Int(patience * 1000))"
+        let refused = Problem(text: "The database didn’t take this change.", hint: "A trigger or a rule there prevents it.", code: Problem.refused)
+        func wrong(_ n: Int, _ e: Edit) -> Problem {
+            guard n == 0 else { return Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
+            // Not every row that is there can be changed.
+            switch e.look.map({ tell($0) }) { case .success(let a)? where !a.rows.isEmpty: return refused; case .failure(let p)?: return p; default: return Problem(text: "This row isn’t there any more.", code: Problem.gone) }
+        }
+        func undo(_ p: Problem, _ i: Int?) -> Result<[Answer], Problem> {
+            var p = p; if isOpen, hasBegun { _ = tell(isInside ? Self.undo : "rollback", isLast: true) }
+            if p.code == "55P03" { p = Problem(text: "Someone else is changing this row right now. Try again in a moment.", code: p.code) }
+            p.index = i; return .failure(p)
+        }
+        func compare(_ a: Answer, _ e: Edit) -> Problem? { a.rows.first == e.expected ? nil : Problem(text: "Someone has changed this meanwhile.", code: Problem.changed, found: a.rows.first) }
+        /// Nil when all is well.
+        func check(_ e: Edit) -> Problem? {
+            let isHeld = !e.isDeletion || holds, first = [start, e.check.map { isHeld ? $0 + " " + e.hold : $0 } ?? ""].filter { !$0.isEmpty }.joined(separator: "; "); start = ""
+            guard !first.isEmpty else { return nil }
+            switch tell(first) {
+            case .failure(var p): p.position = nil; hasBegun = hasBegun || p.wasSent; if e.isDeletion, holds, !e.hold.isEmpty, p.code == "42501" { mayHold = false }; return p
+            case .success(let a):
+                hasBegun = true; guard e.check != nil else { return nil }
+                guard a.rows.count == 1 else { let p = wrong(a.rows.count, e); if e.isDeletion, holds, !e.hold.isEmpty, p.code == Problem.refused { mayHold = false }; return p }
+                return compare(a, e)
+            }
+        }
+        func make(_ e: Edit) -> Result<Answer, Problem> {
+            let isCompared = e.isDeletion && !holds && !e.again.isEmpty
+            return one(isCompared ? e.sql + e.again : e.sql, .max).flatMap { a in
+                let words = a.command.split(separator: " "), n = words.last.flatMap { Int($0) } ?? 0
+                guard n == 1 else { return .failure(n == 0 && words.first == "INSERT" ? refused : wrong(n, e)) }
+                return isCompared ? compare(a, e).map { .failure($0) } ?? .success(a) : .success(a)
+            }
+        }
+        // All rows that are to go have to be there at the beginning. One of them can take another one along.
+        for (i, e) in all.enumerated() where e.isDeletion { if let p = check(e) { return undo(p, i) } }
+        if isWatched { switch tally() { case .success(let t): before = t; case .failure(let p): return undo(p, nil) } }
+        for (i, e) in all.enumerated() {
+            if !e.isDeletion, let p = check(e) { return undo(p, i) }
+            switch make(e) {
+            case .success(let a): done.append(a)
+            case .failure(let p) where p.code == Problem.gone && e.isDeletion && all[..<i].contains(where: \.isDeletion): done.append(Answer())
+            case .failure(let p): return undo(p, i)
+            }
+        }
+        guard !all.isEmpty else { return .success([]) }
+        if isWatched, let known {
+            switch tally() {
+            case .failure(let p): return undo(p, nil)
+            case .success(let now):
+                let along = Self.along(before, now, all); done[done.count - 1].along = along
+                if !along.allSatisfy({ a in known.contains { $0.table == a.table && $0.gone >= a.gone && $0.changed >= a.changed } }) {
+                    let mine = all.indices.filter { all[$0].isDeletion }; return undo(Problem(text: "Other rows go along with this.", code: Problem.more, along: along), mine.count == 1 ? mine[0] : nil)
+                }
+            }
+        }
+        // From here on there is no way back, so this is the last moment to stop.
+        if state.withLockUnchecked({ $0.isStopped }) { _ = tell(isInside ? Self.undo : "rollback", isLast: true); return .failure(.stopped) }
+        // Some rules are only checked here, and then nothing is kept.
+        if case .failure(var p) = tell(isInside ? Self.keep : "commit", isLast: true) { p.isUnknown = p.isLost && !isInside; return .failure(p) }
+        return .success(done)
     }
 
     /// `line`: the table and those it is a part of.
@@ -327,10 +343,12 @@ final class Postgres: @unchecked Sendable {
         try await work { [self] in
             guard transaction != .failed else { return .failure(.isBroken) }
             // Someone's own open transaction: look at things as they are in there, without leaving a trace in it.
-            let isInside = transaction == .open, start = isInside ? "savepoint linger_look; set local statement_timeout = \(Int(seconds * 1000)); " : "begin read only; set local statement_timeout = \(Int(seconds * 1000)); "
+            let begun = Date(), isInside = transaction == .open, start = isInside ? "savepoint linger_look; set local statement_timeout = \(Int(seconds * 1000)); " : "begin read only; set local statement_timeout = \(Int(seconds * 1000)); "
             let r = tell(start + sql + (isInside ? "\n; rollback to linger_look; release linger_look" : "\n; commit"))
             guard case .failure(var problem) = r else { return r }
             if let p = problem.position { problem.position = p - start.count }
+            // Someone at the server can end it, too.
+            if problem.code == "57014", !problem.wasStopped, Date().timeIntervalSince(begun) >= seconds { problem.limit = seconds }
             if !problem.isLost, problem.wasSent { _ = tell(isInside ? "rollback to linger_look; release linger_look" : "rollback", isLast: true) }
             return .failure(problem)
         }

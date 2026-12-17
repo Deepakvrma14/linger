@@ -26,6 +26,7 @@ import Testing
         time("arrow key", 60) { _ in r.key("\u{F701}", 125); r.window.contentView!.layoutSubtreeIfNeeded(); grid.cacheDisplay(in: grid.bounds, to: image) }
         time("one change more", 60) { i in b.change(row: 1200 + i, column: 5, to: "x\(i)"); r.window.contentView!.layoutSubtreeIfNeeded(); grid.cacheDisplay(in: grid.bounds, to: image) }
         time("take one back", 60) { _ in b.takeBackLast(); r.window.contentView!.layoutSubtreeIfNeeded(); grid.cacheDisplay(in: grid.bounds, to: image) }
+        b.takeBack(); time("all 2000 rows deleted", 10) { i in if i % 2 == 0 { b.deleteRows(0...1999) } else { b.takeBackLast() }; r.window.contentView!.layoutSubtreeIfNeeded(); grid.cacheDisplay(in: grid.bounds, to: image) }
         print("SPEED " + said.joined(separator: "; "))
     }
 }

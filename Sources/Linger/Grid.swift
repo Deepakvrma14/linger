@@ -222,6 +222,7 @@ extension NSImage {
     /// The first one that can be seen.
     func chooseFirst() {
         guard let page, page.cursor == nil, !page.rows.isEmpty, !page.columns.isEmpty else { return }
+        if let l = page.lost { page.cursor = GridPlace(row: min(l.row, page.rows.count - 1), column: min(l.column, page.columns.count - 1)); return }
         let o = scroll.contentView.bounds.origin, c = column(at: max(0, o.x)) ?? 0
         page.cursor = GridPlace(row: max(0, min(page.rows.count - 1, Int((o.y / style.row).rounded(.up)))), column: edges.indices.contains(c) && edges[c] < o.x ? min(page.columns.count - 1, c + 1) : c)
     }
@@ -292,8 +293,16 @@ extension NSImage {
     func deleteChosen() {
         guard let b = browser, let page, let at = page.cursor, let s = chosen else { return }
         if hasWholeRows { if s.rows.contains(where: b.canChange(row:)) { b.deleteRows(s.rows) } else { b.sayWhyFixed(at) }; return }
-        let all = s.rows.flatMap { r in s.columns.compactMap { b.cell(GridPlace(row: r, column: $0)) } }, open = all.filter { !$0.isRequired }
-        if !open.isEmpty { b.change(open, to: nil) } else if let c = all.first { b.note("\(c.name) can’t be null.") } else { b.sayWhyFixed(at) }
+        let all = cells(s); if !all.isEmpty { empty(all) } else if !s.rows.allSatisfy(b.going.contains) { b.sayWhyFixed(at) }
+    }
+    /// Those that can be changed. A row that will be gone doesn't count.
+    private func cells(_ s: (rows: ClosedRange<Int>, columns: ClosedRange<Int>)) -> [Browser.Cell] {
+        guard let b = browser else { return [] }
+        return s.rows.filter { !b.going.contains($0) }.flatMap { r in s.columns.compactMap { b.cell(GridPlace(row: r, column: $0)) } }
+    }
+    private func empty(_ all: [Browser.Cell]) {
+        let open = all.filter { !$0.isRequired }
+        if !open.isEmpty { browser?.change(open, to: nil) } else if let c = all.first { browser?.note("\(c.name) can’t be null.") }
     }
     /// For the tests, in which no menu can open.
     var onMenu: ((NSMenu) -> Void)?
@@ -323,12 +332,12 @@ extension NSImage {
         }
         menu.items.append(.separator())
         let lines = chosen?.rows ?? at.row...at.row, words = lines.count == 1 ? "Row" : "\(lines.count) Rows", isGoing = lines.allSatisfy(b.going.contains)
-        // The rows can be read again while this is open.
-        let these = b.lines(lines), size = chosen.map { $0.rows.count * $0.columns.count }
+        // The rows can be read again while this is open. It stays about those it was opened for.
+        let these = b.lines(lines), those = cells(chosen ?? (at.row...at.row, at.column...at.column))
         if let cell = b.cell(at), !isGoing {
             if !many { menu.items.append(MenuAction("Change…") { [weak self] in self?.edit() }) }
-            if many || value != nil, column.column?.isRequired != true, !hasWholeRows { menu.items.append(MenuAction("Set to Null") { [weak self] in if let self, chosen.map({ $0.rows.count * $0.columns.count }) == size { deleteChosen() } }) }
-            if b.changed[at] != nil { menu.items.append(MenuAction("Take This Change Back") { b.change([cell], to: value) }) }
+            if many || value != nil, column.column?.isRequired != true, !hasWholeRows { menu.items.append(MenuAction("Set to Null") { [weak self] in self?.empty(those) }) }
+            if b.changed[at] != nil { menu.items.append(MenuAction("Take This Change Back") { b.leave([cell]) }) }
         }
         if b.canChange(row: at.row) {
             if lines.count == 1, !isGoing, let l = these.first { menu.items.append(MenuAction("Duplicate Row…") { b.duplicateRow(l) }) }
@@ -493,7 +502,8 @@ extension NSImage {
         case 48: move(0, isShift ? -1 : 1)
         // Held down, these would go on and on.
         case 36, 49, 51, 76, 117: if !event.isARepeat { if event.keyCode == 49 { b.showsDetails.toggle() } else if [51, 117].contains(event.keyCode) { grid.deleteChosen() } else { grid.edit() } }
-        case 53: if b.isSlow { b.stop() } else if page.anchor != nil { page.anchor = nil } else if !b.waiting.isEmpty { b.takeBackLast() } else if b.showsDetails { b.showsDetails = false } else if b.isBusy { b.stop() } else { page.cursor = nil }
+        // First the answer to what someone has just been asked.
+        case 53: if b.isSlow { b.stop() } else if page.anchor != nil, !b.isSaving, !b.isAsking { page.anchor = nil } else if b.canTakeBack { b.takeBackLast() } else if b.showsDetails { b.showsDetails = false } else if b.isBusy { b.stop() } else { page.cursor = nil }
         default: if flags.contains(.command) || flags.contains(.control) { super.keyDown(with: event) }
         }
     }
@@ -501,7 +511,7 @@ extension NSImage {
     /// ⌘Z takes back what isn't saved yet, one step at a time.
     @objc func undo(_ sender: Any?) { grid.browser?.takeBackLast() }
     override func selectAll(_ sender: Any?) { grid.chooseAll() }
-    func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action == #selector(copy(_:)) ? grid.chosen != nil : item.action == #selector(undo(_:)) ? grid.browser?.waiting.isEmpty == false : true }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action == #selector(copy(_:)) ? grid.chosen != nil : item.action == #selector(undo(_:)) ? grid.browser?.canTakeBack == true : true }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityLabel() -> String? { grid.page?.table?.name ?? "Result" }

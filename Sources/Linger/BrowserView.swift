@@ -21,7 +21,7 @@ import SwiftUI
         super.init(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         wantsLayer = true; clipsToBounds = true; edge.wantsLayer = true
         for v in [steps, field, more, message, tools, grid, empty, details, edge, cover, bar] as [NSView] { addSubview(v) }
-        field.onHeight = { [weak self] in self?.needsLayout = true }; field.onRun = { [weak self] in self?.grid.finishEditing() }
+        field.onHeight = { [weak self] in self?.needsLayout = true }; field.onRun = { [weak self] in self?.finishEditing { !$0.showsChanges } }
         field.onLeave = { [weak self] in self?.grid.chooseFirst(); self?.focusRows() }; field.onFocus = { [weak self] in self?.wasInField = true }; grid.rows.onFocus = { [weak self] in self?.wasInField = false }
     }
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -94,8 +94,12 @@ import SwiftUI
     private var wasInField = false
     func focusField() { guard let window, !isHidden else { return }; window.makeFirstResponder(field.text) }
     func focusSearch() { browser?.page.showsStructure = false; state.searches += 1 }
-    /// Also what is still being written in a cell.
-    func saveChanges() { grid.finishEditing(); browser?.save() }
+    /// What someone is still writing in a cell counts. `keepsLine`: what stands in the line stays there, although there is one more change.
+    private func finishEditing(_ keepsLine: (Browser) -> Bool) {
+        guard let b = browser, grid.editor != nil else { return }
+        let line = keepsLine(b) ? b.sql : nil; grid.finishEditing(); if let line { b.sql = line }
+    }
+    func saveChanges() { finishEditing(\.isDraft); browser?.save() }
     var hasChanges: Bool { browser?.waiting.isEmpty == false || grid.editor != nil }
     private func edit(_ column: String) { guard let p = browser?.page, let r = p.cursor?.row, let c = p.columns.firstIndex(where: { $0.name == column }) else { return }; grid.choose(GridPlace(row: r, column: c)); window?.makeFirstResponder(grid.rows); DispatchQueue.main.async { self.grid.edit() } }
     /// What the keyboard is in belongs to the database.
@@ -186,11 +190,11 @@ struct MessageLine: View {
 }
 
 /// What has just been done, and what has been changed in the rows and isn't saved yet. It stands below them, so they never move.
-private struct BottomBar: View {
+struct BottomBar: View {
     let browser: Browser, save: () -> Void
     @Environment(\.theme) private var theme
     var body: some View {
-        let n = browser.waiting.reduce(0) { $0 + $1.count }, steps = browser.waiting.count > 1 || n > 1
+        let n = browser.unsaved, places = browser.places, hidden = browser.hidden.count, isHere = browser.canTakeBack, more = n > 1
         HStack(spacing: 9) {
             if let r = browser.remark {
                 Image(systemName: r.isDone ? "checkmark" : "info.circle").font(.system(size: r.isDone ? 10 : 11.5, weight: r.isDone ? .bold : .regular)).foregroundStyle(r.isDone ? theme.done.color : theme.muted.color).frame(width: 11)
@@ -198,17 +202,34 @@ private struct BottomBar: View {
                 if let b = r.button { Button(b) { browser.act() }.buttonStyle(WordButton()).fixedSize() }
             } else {
                 let mark = RoundedRectangle(cornerRadius: 2.5).fill(theme.terminal.mixed(with: theme.working, 0.5).color).frame(width: 9, height: 9).padding(.horizontal, 1)
-                let count = n == 1 ? "1 change" : "\(n) changes", all = Text(count + (n == 1 ? " isn’t saved yet" : " aren’t saved yet"))
-                ViewThatFits(in: .horizontal) { HStack(spacing: 9) { mark; all; Text(steps ? "Esc takes the last one back" : "Esc takes it back").foregroundStyle(theme.muted.color) }; HStack(spacing: 9) { mark; all }; HStack(spacing: 9) { mark; Text(count) }; Text(count) }.foregroundStyle(theme.text.color).monospacedDigit().lineLimit(1)
+                let count = Self.count(n), all = Text(Self.words(n, places)), short = Text(count + (more ? " aren’t saved yet" : " isn’t saved yet"))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 9) { mark; all; if isHere { Text(more ? "Esc takes the last one back" : "Esc takes it back").foregroundStyle(theme.muted.color) } }
+                    HStack(spacing: 9) { mark; all }; HStack(spacing: 9) { mark; short }; HStack(spacing: 9) { mark; Text(count) }; Text(count)
+                }
+                .foregroundStyle(theme.text.color).monospacedDigit().lineLimit(1)
+                if hidden > 0 { Button(hidden == 1 ? "Show It" : "Show Them") { browser.showHidden() }.buttonStyle(WordButton()).fixedSize() }
             }
             Spacer(minLength: 8)
             if n > 0 {
-                if steps { Button("Take All Back") { browser.takeBack() }.buttonStyle(WordButton()).fixedSize() }
-                Button { save() } label: { HStack(spacing: 6) { Text(browser.isChanging ? "Saving…" : "Save"); if !browser.isChanging { Text("⌘S").opacity(0.65) } } }.buttonStyle(WordButton(weight: .strong)).disabled(browser.isChanging).fixedSize()
+                // Esc only takes back what is on screen.
+                if more || !isHere { Button(more ? "Take All Back" : "Take It Back") { browser.takeBack() }.buttonStyle(WordButton()).fixedSize() }
+                Button { save() } label: { HStack(spacing: 6) { Text(browser.isSaving ? "Saving…" : "Save"); if !browser.isSaving { Text("⌘S").opacity(0.65) } } }.buttonStyle(WordButton(weight: .strong)).disabled(browser.isSaving).fixedSize()
             }
         }
         .font(.system(size: 12.5)).padding(.leading, 16).padding(.trailing, 10).frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.raised.color).overlay(alignment: .top) { theme.hairline.color.frame(height: 1) }
+    }
+    private static func count(_ n: Int) -> String { n == 1 ? "1 change" : "\(n) changes" }
+    /// Says where they are when it isn't what is on screen: "3 changes aren’t saved yet: 1 in users and 2 in orders".
+    static func words(_ n: Int, _ places: [(table: String, count: Int)]) -> String {
+        let end = n == 1 ? " isn’t saved yet" : " aren’t saved yet"
+        switch places.count {
+        case 0: return count(n) + end
+        case 1: return "\(count(n)) in \(places[0].table)\(end)"
+        case 2, 3: return "\(count(n))\(end): \(places.map { "\($0.count) in \($0.table)" }.formatted(.list(type: .and)))"
+        default: return "\(count(n)) in \(places.count) tables\(end)"
+        }
     }
 }
 

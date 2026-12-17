@@ -157,6 +157,9 @@ import os
         let a = try await p.look("select count(*) from plain", seconds: 5); #expect(a.rows == [["30"]] && p.transaction == .none)
         for sql in ["delete from plain", "create table x ()", "select nextval('users_id_seq')", "with d as (delete from plain returning *) select * from d"] { do { _ = try await p.look(sql, seconds: 5); Issue.record("\(sql) went through") } catch { #expect(error.code == "25006", "\(error)") }; #expect(p.transaction == .none) }
         do { _ = try await p.look("select pg_sleep(5)", seconds: 0.2); Issue.record("it never ended") } catch { #expect(error.isTooSlow, "\(error)") }
+        // Someone at the server can end it as well. That isn't about how long it took.
+        let pid = try await p.look("select pg_backend_pid()", seconds: 5).rows[0][0]!; Task.detached { try? await Task.sleep(for: .seconds(0.3)); _ = LivePostgres.psql("postgres", "select pg_cancel_backend(\(pid))") }
+        do { _ = try await p.look("select pg_sleep(5)", seconds: 4); Issue.record("it never ended") } catch { #expect(!error.isTooSlow && !error.wasStopped && error.text.contains("canceling statement due to user request"), "\(error)") }
         do { _ = try await p.look("select x from plain", seconds: 5) } catch { #expect(error.position == 8, "counted from where the statement begins") }
         // In a transaction of someone's own, it sees what they see, and an error doesn't spoil it.
         _ = try await p.run("begin"); _ = try await p.run("delete from plain where a > 10"); #expect(try await p.look("select count(*) from plain", seconds: 5).rows == [["10"]])

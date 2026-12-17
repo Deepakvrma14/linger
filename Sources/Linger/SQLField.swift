@@ -88,10 +88,10 @@ final class SQLTextView: KeyTextView {
     private func measure() {
         let layout = text.layoutManager!; layout.ensureLayout(for: text.textContainer!)
         // While rows are being changed in the grid, they stay where they are. So this stays as tall as it is, and shows the latest change.
-        let line = layout.defaultLineHeight(for: text.font!), waiting = hasFocus ? nil : browser?.waiting.last, new = min(line * (waiting == nil ? 10 : 1), max(line, layout.usedRect(for: text.textContainer!).height)) + 2 * Self.inset.height
+        let line = layout.defaultLineHeight(for: text.font!), latest = hasFocus || browser?.showsChanges != true ? nil : browser?.latest, new = min(line * (latest == nil ? 10 : 1), max(line, layout.usedRect(for: text.textContainer!).height)) + 2 * Self.inset.height
         if abs(new - height) > 0.5 { height = new.rounded(.up); onHeight() }
-        guard let waiting, case let length = (text.string as NSString).length, case let start = length - (waiting.sql as NSString).length, start >= 0, length > 0 else { return }
-        let r = layout.lineFragmentRect(forGlyphAt: min(layout.glyphIndexForCharacter(at: start), max(0, layout.numberOfGlyphs - 1)), effectiveRange: nil)
+        guard let latest, layout.numberOfGlyphs > 0, latest.location < (text.string as NSString).length else { return }
+        let r = layout.lineFragmentRect(forGlyphAt: min(layout.glyphIndexForCharacter(at: latest.location), layout.numberOfGlyphs - 1), effectiveRange: nil)
         DispatchQueue.main.async { [weak self] in guard let self, !hasFocus else { return }; scroll(to: r.minY + (r.height - scroll.contentSize.height) / 2) }
     }
 
@@ -153,7 +153,11 @@ final class SQLTextView: KeyTextView {
             if isIndent { text.insertText("  ", replacementRange: cursor) } else { onLeave() }
             return true
         case #selector(cancelOperation(_:)):
-            if isOpen { hideList() } else if b.isBusy { b.stop() } else if b.waiting.count > 1 { b.takeBackLast() } else if b.isDraft { b.takeBackLast(); if b.page.look != nil || !b.page.rows.isEmpty { onLeave() } } else { onLeave() }
+            if isOpen { hideList() } else if b.isBusy { b.stop() } else if b.isDraft || b.showsChanges {
+                // As long as there is more to take back, the keyboard stays.
+                let isWritten = b.isDraft; b.takeBackLast()
+                if isWritten || !b.showsChanges, b.page.look != nil || !b.page.rows.isEmpty { onLeave() }
+            } else { onLeave() }
             return true
         case #selector(moveDown(_:)):
             if isOpen { showing.chosen = min((showing.chosen ?? -1) + 1, suggestions.list.count - 1); return true }
@@ -216,7 +220,7 @@ private struct FieldButton: View {
             Spacer(minLength: 0)
             if let b = browser {
                 if b.isSlow { Button("Stop") { b.stop() }.buttonStyle(WordButton()).help("Stop it (Esc)") }
-                else if b.isDraft, b.waiting.isEmpty, !b.sql.allSatisfy(\.isWhitespace) { Button { run() } label: { HStack(spacing: 5) { Text("Run"); Image(systemName: "return").font(.system(size: 9.5, weight: .bold)) } }.buttonStyle(WordButton(weight: .strong)).help("Run it (Return)") }
+                else if b.isDraft, !b.sql.allSatisfy(\.isWhitespace) { Button { run() } label: { HStack(spacing: 5) { Text("Run"); Image(systemName: "return").font(.system(size: 9.5, weight: .bold)) } }.buttonStyle(WordButton(weight: .strong)).help("Run it (Return)") }
                 else { Button { recall() } label: { Image(systemName: "clock").font(.system(size: 12)) }.buttonStyle(QuietButton()).help("What you ran before (↑)") }
             }
         }

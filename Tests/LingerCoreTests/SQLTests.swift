@@ -38,6 +38,7 @@ private func one(_ text: String) -> SQLStatement { SQLText(text).statements[0] }
     @Test func knowsWhatIsAboutATransaction() {
         for s in ["begin", "start transaction", "commit", "end", "abort", "rollback", "rollback to a", "savepoint a", "release a", "prepare transaction 'x'", "commit prepared 'x'", "set transaction read only", "set local transaction isolation level serializable", "set transaction_read_only = on", "SET LOCAL transaction_isolation to 'serializable'"] { #expect(one(s).isAboutTransaction, "\(s)") }
         for s in ["select 1", "prepare a as select 1", "set x = 1", "set local x = 1", "set session characteristics as transaction read only", "set default_transaction_read_only = on", "update t set a = 1 where b", "start_it()"] { #expect(!one(s).isAboutTransaction, "\(s)") }
+        for s in ["begin", "start transaction", "savepoint a", "release a", "set transaction isolation level serializable", "set local transaction read only"] { #expect(one(s).leavesDataAlone && !one(s).canChangeTables, "\(s)") }; for s in ["commit", "rollback", "rollback to a", "set search_path to x", "select 1", "update t set a = 1 where b"] { #expect(!one(s).leavesDataAlone, "\(s)") }
     }
     @Test func knowsWhatIsKeptAndWhatMakesTables() {
         func one(_ s: String) -> SQLStatement { SQLText(s).statements[0] }

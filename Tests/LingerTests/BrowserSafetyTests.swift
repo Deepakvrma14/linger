@@ -139,8 +139,8 @@ extension Windows.BrowserTests {
     @Test func writingOverTheLineKeepsWhatWaits() async {
         let (r, b) = await open(); defer { r.end() }; await run(r, b, "select 1 as one"); await go(r, b, "users"); change(b, 0, "name", "A"); let text = b.sql
         _ = b.earlier(); #expect(b.sql == "select 1 as one" && b.unsaved == 1 && r.model.databases.unfinished.count == 1, "\(b.unsaved)"); b.takeBackLast(); #expect(b.sql == text && b.waiting.count == 1, "Esc leads back to it: \(b.sql)")
-        _ = b.earlier(); await go(r, b, "orders"); #expect(b.unsaved == 1 && b.remark?.button == "Show It", "\(b.unsaved)"); b.act(); await settled(r, b); #expect(b.sql == text && b.waiting.count == 1, "\(b.sql)")
-        b.sql += " -- and more"; b.sort(by: "email"); await settled(r, b); #expect(b.waiting.count == 1 && b.sql == text, "\(b.sql)")
+        _ = b.earlier(); await go(r, b, "orders"); #expect(b.unsaved == 1 && b.hidden.count == 1 && b.sql == b.page.sql, "\(b.unsaved)"); b.showHidden(); await settled(r, b); #expect(b.sql == text && b.waiting.count == 1, "\(b.sql)")
+        b.sql += " -- and more"; b.sort(by: "email"); await settled(r, b); #expect(b.waiting.count == 1 && b.sql == b.page.sql && b.history.first?.text == text + " -- and more", "\(b.sql)")
     }
     @Test func whatWasTypedIsThereAgainAfterLeaving() async {
         let (r, b) = await open(); defer { r.end() }; b.sql = "select 2 as two"; r.model.databases.leave(b); #expect(r.model.databases.memory("dev").history.first?.text == "select 2 as two")
@@ -148,7 +148,7 @@ extension Windows.BrowserTests {
     }
     @Test func changesToOneRowOnTwoPagesComeTogether() async {
         let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); change(b, 0, "name", "A"); await go(r, b, "orders"); await go(r, b, "users"); change(b, 0, "note", "B"); #expect(b.unsaved == 2)
-        b.goBack(); await settled(r, b); b.goBack(); await settled(r, b); #expect(b.page.table?.name == "users" && b.unsaved == 2, "\(b.unsaved)"); let all = b.sql; #expect(all.contains("'A'"), "\(all)")
+        b.goBack(); await settled(r, b); b.goBack(); await settled(r, b); #expect(b.page.table?.name == "users" && b.unsaved == 2 && b.changed == [place(b, 0, "name"): "A", place(b, 0, "note"): "B"], "\(b.unsaved), \(b.changed)"); #expect(b.waiting.map(\.values) == [[.init("name", "A"), .init("note", "B")]], "\(b.waiting.map(\.sql))")
     }
 
     // MARK: Someone's own transaction

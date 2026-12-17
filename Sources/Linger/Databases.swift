@@ -226,6 +226,8 @@ import UniformTypeIdentifiers
     }
     /// Those that lead somewhere else than the file says by now are opened anew, as soon as nothing would be lost with that.
     private func renewOutdated() {
+        // What someone is writing in a cell right now would be gone with it.
+        if let s = shown, !isFilling, s.isOutdated, !s.isUnfinished { s.onLeave() }
         for b in browsers.values where !isFilling && b.isOutdated && !b.isUnfinished && browsers[b.name] === b {
             b.close(); browsers[b.name] = nil
             guard shown === b else { continue }

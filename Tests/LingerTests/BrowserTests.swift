@@ -106,11 +106,11 @@ extension Windows {
     }
     @Test func changesNeedReturn() async {
         let (r, b) = await open("dev", ["dev": LivePostgres.shopOfItsOwn()]); defer { r.end() }; await go(r, b, "users"); b.page.cursor = GridPlace(row: 2, column: 3); let database = r.model.databases["dev"]!.database!
-        #expect(b.canChange(row: 2, column: 3)); b.change(row: 2, column: 3, to: "it's new"); #expect(b.sql == "update users set status = 'it''s new' where id = 3" && b.isDraft && LivePostgres.psql(database, "select status from users where id = 3") != "it's new", "nothing has happened yet")
-        b.takeBack(); #expect(b.sql == b.page.sql && !b.isDraft); b.change(row: 2, column: 3, to: "it's new"); b.run(); await settled(r, b)
+        #expect(b.canChange(row: 2, column: 3)); b.change(row: 2, column: 3, to: "it's new"); #expect(b.sql == "update users set status = 'it''s new' where id = 3" && b.showsChanges && !b.isDraft && LivePostgres.psql(database, "select status from users where id = 3") != "it's new", "nothing has happened yet")
+        b.takeBack(); #expect(b.sql == b.page.sql && !b.showsChanges); b.change(row: 2, column: 3, to: "it's new"); b.run(); await settled(r, b)
         #expect(LivePostgres.psql(database, "select status from users where id = 3") == "it's new" && b.sql == "select * from users order by created_at desc" && b.page.rows[2][3] == "it's new" && b.page.cursor == GridPlace(row: 2, column: 3) && b.remark?.text == "1 row changed" && b.remark?.button == "Put Back", "\(String(describing: b.remark))")
         b.act(); await settled(r, b); #expect(LivePostgres.psql(database, "select status from users where id = 3") == "pending" && b.page.rows[2][3] == "pending", "\(b.page.rows[2])")
-        b.change(row: 0, column: 4, to: nil); #expect(b.sql == "update users set plan = null where id = 1"); b.takeBack(); b.change(row: 2, column: 4, to: nil); #expect(!b.isDraft, "it is null already")
+        b.change(row: 0, column: 4, to: nil); #expect(b.sql == "update users set plan = null where id = 1"); b.takeBack(); b.change(row: 2, column: 4, to: nil); #expect(b.unsaved == 0 && !b.showsChanges, "it is null already")
         b.deleteRows(4...4); #expect(b.sql == "delete from users where id = 5"); b.takeBack(); b.duplicateRow(0); #expect(b.sql.hasPrefix("insert into users (email, name, status, plan") && !b.sql.contains("(id,"), "\(b.sql)"); b.takeBack()
         await go(r, b, "active_users"); #expect(!b.canChange(row: 0, column: 1)); await go(r, b, "plain"); #expect(!b.canChange(row: 0, column: 0), "no way to tell the rows apart")
         await run(r, b, "select email, id from users order by id limit 1"); #expect(await r.wait { b.canChange(row: 0, column: 0) }); b.change(row: 0, column: 0, to: "x"); #expect(b.sql == "update users set email = 'x' where id = 1")
@@ -163,13 +163,13 @@ extension Windows {
     // MARK: Changing rows
 
     @Test func whatWillChangeIsMarked() async {
-        let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); change(b, 2, "status", "new"); #expect(b.changed == [place(b, 2, "status"): "new"]); b.sql += " "; #expect(b.changed.isEmpty && b.waiting.isEmpty, "changed by hand, it may do something else")
-        b.deleteRows(1...1); #expect(b.going == [1] && b.changed == [place(b, 2, "status"): "new"], "what it was written over isn't lost with that"); b.takeBack(); #expect(b.going.isEmpty && b.changed.isEmpty && !b.isDraft && b.history.first?.text.contains("delete from users") == true, "several at once can be found again")
+        let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); change(b, 2, "status", "new"); #expect(b.changed == [place(b, 2, "status"): "new"]); b.sql += " and true"; #expect(b.isDraft && !b.showsChanges && b.waiting.count == 1 && b.changed.count == 1, "what is written in the line changes nothing about that")
+        b.deleteRows(1...1); #expect(b.going == [1] && b.changed == [place(b, 2, "status"): "new"] && b.history.first?.text.hasSuffix(" and true") == true, "what was written isn't lost with that"); b.takeBack(); #expect(b.going.isEmpty && b.changed.isEmpty && !b.isDraft && b.sql == b.page.sql && b.history.first?.text.contains("delete from users") == true, "several at once can be found again")
     }
     @Test func severalChangesAreSavedTogether() async {
         let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "users")
         change(b, 1, "name", "Zoë"); change(b, 2, "name", "Max"); change(b, 1, "plan", nil); #expect(b.sql == "update users set name = 'Zoë', plan = null where id = 2;\nupdate users set name = 'Max' where id = 3" && b.waiting.count == 2 && b.changed.count == 3 && b.changed[place(b, 1, "plan")] == .some(nil), "\(b.sql)"); #expect(person(name, 2) == "Chitra Iyer", "nothing has happened yet")
-        b.sort(by: "email"); await settled(r, b); #expect(b.page.look?.order.first?.column == "email" && b.waiting.count == 2 && b.sql.hasPrefix("update users"), "they are still there when the rows are in another order"); #expect(b.changed.keys.allSatisfy { ["2", "3"].contains(b.page.rows[$0.row][0]) } && b.changed.isEmpty == !b.page.rows.contains { ["2", "3"].contains($0[0]) })
+        b.sort(by: "email"); await settled(r, b); #expect(b.page.look?.order.first?.column == "email" && b.waiting.count == 2 && b.sql == b.page.sql, "they are still there when the rows are in another order, \(b.sql)"); #expect(b.changed.keys.allSatisfy { ["2", "3"].contains(b.page.rows[$0.row][0]) } && b.changed.isEmpty == !b.page.rows.contains { ["2", "3"].contains($0[0]) })
         b.reload(); await settled(r, b); #expect(b.waiting.count == 2); b.save(); await settled(r, b)
         #expect(person(name, 2) == "Zoë" && person(name, 3) == "Max" && person(name, 2, "plan is null") == "t" && b.waiting.isEmpty && b.changed.isEmpty && b.sql == b.page.sql && b.remark?.text == "2 rows changed" && b.remark?.button == "Put Back", "\(String(describing: b.problem)) \(String(describing: b.remark))")
         b.act(); await settled(r, b); #expect(person(name, 2) == "Chitra Iyer" && person(name, 3) == "Dev Okafor" && person(name, 2, "plan") == "team" && b.remark?.text == "2 rows changed" && b.remark?.button == nil, "\(String(describing: b.problem))")
@@ -186,13 +186,13 @@ extension Windows {
     }
     @Test func changesAreNotLostByGoingElsewhere() async {
         let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; let d = r.model.databases; await go(r, b, "users"); change(b, 1, "name", "Zoë"); #expect(d.unfinished.map(\.name) == ["dev"])
-        await go(r, b, "orders"); #expect(b.waiting.isEmpty && b.sql == b.page.sql && b.remark?.text == "1 change to users isn’t saved." && b.remark?.button == "Show It" && d.unfinished.count == 1, "\(String(describing: b.remark))")
-        b.act(); await settled(r, b); #expect(b.page.table?.name == "users" && b.sql == "update users set name = 'Zoë' where id = 2" && b.changed.count == 1); b.goForward(); await settled(r, b); #expect(b.page.table?.name == "orders" && b.remark?.button == "Show It"); b.goBack(); await settled(r, b); #expect(b.changed == [place(b, 1, "name"): "Zoë"])
-        b.save(); await settled(r, b); #expect(person(name, 2) == "Zoë" && d.unfinished.isEmpty); await go(r, b, "orders"); #expect(b.remark == nil)
+        await go(r, b, "orders"); #expect(b.waiting.count == 1 && b.hidden.count == 1 && b.sql == b.page.sql && b.remark == nil && d.unfinished.count == 1, "\(String(describing: b.remark))")
+        b.showHidden(); await settled(r, b); #expect(b.page.table?.name == "users" && b.sql == "update users set name = 'Zoë' where id = 2" && b.changed.count == 1 && b.page.rows.count == 1 && b.hidden.isEmpty); b.goBack(); await settled(r, b); #expect(b.page.table?.name == "orders" && b.hidden.count == 1); b.goBack(); await settled(r, b); #expect(b.changed == [place(b, 1, "name"): "Zoë"] && b.hidden.isEmpty)
+        b.save(); await settled(r, b); #expect(person(name, 2) == "Zoë" && d.unfinished.isEmpty); await go(r, b, "orders"); #expect(b.remark == nil && b.hidden.isEmpty)
     }
     @Test func changesWaitWhereverYouHaveBeen() async {
         let (r, b) = await open(); defer { r.end() }; let d = r.model.databases; await go(r, b, "plain"); await go(r, b, "users"); change(b, 1, "name", "Zoë"); b.goBack(); await settled(r, b); #expect(b.page.table?.name == "plain" && d.unfinished.count == 1)
-        await go(r, b, "orders"); #expect(!b.canGoForward && d.unfinished.count == 1 && b.unsaved == 1, "where someone had been before is forgotten, but not this"); b.goBack(); await settled(r, b); #expect(b.page.table?.name == "plain"); b.goBack(); await settled(r, b); #expect(b.page.table?.name == "users" && b.changed == [place(b, 1, "name"): "Zoë"], "\(b.page.sql)")
+        await go(r, b, "orders"); #expect(!b.canGoForward && d.unfinished.count == 1 && b.unsaved == 1, "where someone had been before is forgotten, but not this"); b.goBack(); await settled(r, b); #expect(b.page.table?.name == "plain" && !b.canGoBack && b.unsaved == 1); await go(r, b, "users"); #expect(b.changed == [place(b, 1, "name"): "Zoë"], "\(b.page.sql)")
     }
     @Test func quickClicksAllCount() async {
         let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); let a = Condition.test("status", .is, "active"), p = Condition.test("plan", .is, "pro"), m = Condition.test("mood", .is, "happy"); b.add(a); b.add(p); b.add(m); await settled(r, b); #expect(b.page.look?.conditions == [a, p, m])
@@ -214,7 +214,7 @@ extension Windows {
         let name = own("create function tidy() returns trigger language plpgsql as $$ begin new.name := trim(new.name); return new; end $$; create trigger tidy before update on users for each row execute function tidy()"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
         await run(r, b, "select o.id, u.id, u.name from orders o join users u on u.id = o.user_id where u.id in (2, 3) order by o.id limit 6"); #expect(await r.wait { b.canChange(row: 0, column: 2) }); let who = b.page.rows[0][1]!
         b.change(row: 0, column: 2, to: "  Zoë "); #expect(b.changed.count == b.page.rows.count { $0[1] == who }, "wherever this one is"); b.save(); await settled(r, b); #expect(person(name, Int(who)!) == "Zoë" && b.page.rows.allSatisfy { $0[1] != who || $0[2] == "Zoë" } && b.page.look == nil && b.remark?.button == "Put Back", "as the server has it, \(b.page.rows)")
-        change(b, 0, "name", "x"); b.reload(); await settled(r, b); #expect(b.waiting.count == 1 && b.problem?.text == "Save your change first, or take it back with Esc.", "\(String(describing: b.problem))")
+        change(b, 0, "name", "x"); b.reload(); await settled(r, b); #expect(b.waiting.count == 1 && b.problem == nil && b.changed.count == b.page.rows.count { $0[1] == b.page.rows[0][1] } && b.sql == b.page.sql, "\(String(describing: b.problem)) \(b.changed)")
     }
 
     // MARK: Running things

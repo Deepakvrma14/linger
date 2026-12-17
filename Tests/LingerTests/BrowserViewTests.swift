@@ -70,7 +70,7 @@ extension Windows {
         defer { r.end() }; await start(); let written = "select id, name\nfrom users\nwhere plan = 'pro'"
         r.window.makeFirstResponder(v.field.text); b.sql = written; b.takeBack(); #expect(b.sql == b.page.sql); b.earlier(); #expect(b.sql == written, "Esc, \(b.sql)"); b.run(); await settle(); #expect(b.page.look == nil && b.page.columns.count == 2 || b.page.look != nil)
         b.sql = "select 42 as answer"; b.run(); await settle(); b.sql = written + " and age > 30"; b.reload(); await settle(); #expect(b.sql == "select 42 as answer"); b.earlier(); #expect(b.sql == written + " and age > 30", "⌘R, \(b.sql)")
-        b.takeBack(); let count = b.database.map { _ in r.model.databases.memory("dev").history.count } ?? 0; b.go(to: b.catalog!.find(schema: nil, name: "users")!); await settle(); b.change(row: 0, column: 2, to: "7"); #expect(b.isDraft); b.takeBack(); #expect(r.model.databases.memory("dev").history.count == count, "only what was written by hand")
+        b.takeBack(); let count = b.database.map { _ in r.model.databases.memory("dev").history.count } ?? 0; b.go(to: b.catalog!.find(schema: nil, name: "users")!); await settle(); b.change(row: 0, column: 2, to: "7"); #expect(b.showsChanges && !b.isDraft); b.takeBack(); #expect(r.model.databases.memory("dev").history.count == count, "only what was written by hand")
     }
     private func atTheSide() -> String { r.window.contentView!.layoutSubtreeIfNeeded(); return r.words(in: r.main.sidebarView).joined(separator: " ") }
     @Test func choosesOneOfManyDatabases() async {
@@ -315,13 +315,40 @@ extension Windows {
         // One at the very bottom isn't covered.
         arrow(down, .command); await settle(); await r.pause(0.1); b.change([b.cell(GridPlace(row: b.page.cursor!.row, column: column("name")))!], to: "Last"); await r.pause(0.2); v.layoutSubtreeIfNeeded(); #expect(grid.rect(b.page.cursor!).maxY <= grid.scroll.contentView.bounds.maxY + 0.5, "\(grid.rect(b.page.cursor!)) \(grid.scroll.contentView.bounds)")
     }
+    /// Also when it is about a row that had been changed before.
+    @Test func theLineShowsTheLatestChange() async {
+        defer { r.end() }; let own = LivePostgres.shopOfItsOwn(); await start(["dev": own])
+        func shown() async -> String { await r.pause(0.1); v.layoutSubtreeIfNeeded(); let t = v.field.text, l = t.layoutManager!, seen = t.visibleRect.insetBy(dx: 0, dy: 4), range = l.characterRange(forGlyphRange: l.glyphRange(forBoundingRect: seen, in: t.textContainer!), actualGlyphRange: nil); return (t.string as NSString).substring(with: range) }
+        b.change(row: 1, column: column("name"), to: "A"); b.change(row: 2, column: column("name"), to: "B"); var now = await shown(); #expect(now.contains("'B'") && !now.contains("'A'"), "\(now)"); b.change(row: 1, column: column("note"), to: "C"); now = await shown(); #expect(now.contains("'C'") && !now.contains("'B'"), "\(now)"); b.takeBackLast(); now = await shown(); #expect(now.contains("'B'"), "\(now)")
+    }
+    /// Wherever someone is, they can see that something isn't saved, where it is, and how to get there.
+    @Test func theBarSaysWhatWaitsElsewhere() async {
+        defer { r.end() }; let own = LivePostgres.shopOfItsOwn(); await start(["dev": own])
+        func says(_ wanted: String..., not unwanted: [String] = [], _ why: String = "") async { await r.pause(0.1); v.layoutSubtreeIfNeeded(); let now = v.bar.isHidden ? "" : r.words(in: v.bar).joined(separator: " ").replacingOccurrences(of: "’", with: "'"); #expect(wanted.allSatisfy(now.contains) && !unwanted.contains(where: now.contains), "\(now) \(why)") }
+        b.change([b.cell(GridPlace(row: 1, column: column("name")))!], to: "Zoë"); await says("1 change isn't saved yet", "Esc takes it back", "Save", not: ["Show ", "Take", " in "])
+        b.go(to: table("orders")); await settle(); await says("1 change in users isn't saved yet", "Show ", "Take It Back", "Save", not: ["Esc"]); r.window.makeFirstResponder(grid.rows); b.page.cursor = nil; r.key("\u{1b}", 53); #expect(b.unsaved == 1, "Esc is about what is on screen")
+        b.change([b.cell(GridPlace(row: 0, column: column("status")))!], to: "new"); await says("2 changes aren't saved yet: 1 in users and 1 in orders", "Esc takes the last one back", "Show ", "Take All Back"); r.key("\u{1b}", 53); await says("1 change in users isn't saved yet", "Show ", "Take It Back", not: ["Esc", "orders"])
+        b.showHidden(); await settle(); #expect(b.page.rows.count == 1 && b.page.table?.name == "users"); await says("1 change isn't saved yet", "Esc takes it back", not: ["Show ", "Take", " in "]); b.add(.test("status", .is, "nobody")); await settle(); await says("1 change isn't saved yet", "Esc takes it back", "Show ", not: [" in "], "in this table, and not among these rows")
+        v.saveChanges(); await settle(); #expect(LivePostgres.psql(own, "select name from users where id = 2") == "Zoë"); await says("1 row changed", "Put Back")
+        #expect(BottomBar.words(9, [("a", 4), ("b", 3), ("c", 2)]) == "9 changes aren’t saved yet: 4 in a, 3 in b, and 2 in c" && BottomBar.words(9, [("a", 4), ("b", 3), ("c", 1), ("d", 1)]) == "9 changes in 4 tables aren’t saved yet")
+    }
+    /// It says that Esc keeps them, so once is enough, also when several are still chosen.
+    @Test func escIsTheAnswerToAQuestion() async {
+        defer { r.end() }; let own = LivePostgres.shopOfItsOwn(); await start(["dev": own], table: "orders"); r.window.makeFirstResponder(grid.rows); mouse(grid.gutter, NSPoint(x: 10, y: 1.5 * grid.style.row), drag: NSPoint(x: 10, y: 3.5 * grid.style.row)); #expect(b.page.anchor != nil)
+        r.key("\u{7f}", 51); #expect(b.going.count == 3); v.saveChanges(); await settle(); #expect(b.problem?.text.contains("also deletes") == true && b.going.count == 3, "\(String(describing: b.problem))"); r.key("\u{1b}", 53); #expect(b.going.isEmpty && b.problem == nil && b.unsaved == 0)
+    }
+    /// ⌘S while a cell is still being written in: the line shows what is saved, and nothing that could be run.
+    @Test func savingFinishesTheCell() async {
+        defer { r.end() }; let own = LivePostgres.shopOfItsOwn(); await start(["dev": own]); mouse(grid.rows, spot(1, "name"), clicks: 2); grid.editor!.text = "Zoë"; v.saveChanges(); #expect(grid.editor == nil && b.isSaving && !b.isDraft && b.showsChanges, "\(b.sql)"); await settle(); #expect(b.unsaved == 0 && b.sql == b.page.sql && LivePostgres.psql(own, "select name from users where id = 2") == "Zoë")
+        mouse(grid.rows, spot(1, "name"), clicks: 2); grid.editor!.text = "Ida"; b.sql = "select half"; v.saveChanges(); await settle(); #expect(b.unsaved == 0 && b.sql == "select half" && LivePostgres.psql(own, "select name from users where id = 2") == "Ida", "what was written in the line stays there, \(b.sql)")
+    }
     @Test func writingGoesOnWhileRowsAreReadAgain() async {
         defer { r.end() }; let own = LivePostgres.shopOfItsOwn(); await start(["dev": own]); mouse(grid.rows, spot(1, "name"), clicks: 2); let y = grid.editor!.frame.minY; grid.editor!.text = "Zoë"
         _ = LivePostgres.psql(own, "insert into users (email, name, status, created_at) values ('new@example.com', 'New', 'active', now() + interval '1 day')"); b.reload(); await settle(); #expect(grid.editor?.text == "Zoë" && abs((grid.editor?.frame.minY ?? 0) - y - grid.style.row) < 1.5, "it moves along with its row"); r.key("\r", 36); #expect(b.sql == "update users set name = 'Zoë' where id = 2" && b.changed.keys.first?.row == 2)
         // The row is gone, or is no longer among those that are shown.
-        b.takeBack(); mouse(grid.rows, spot(2, "name"), clicks: 2); grid.editor!.text = "Ida"; b.add(.test("status", .is, "failed")); await settle(); #expect(grid.editor == nil && b.sql == "update users set name = 'Ida' where id = 2", "\(b.sql)")
+        b.takeBack(); mouse(grid.rows, spot(2, "name"), clicks: 2); grid.editor!.text = "Ida"; b.add(.test("status", .is, "failed")); await settle(); #expect(grid.editor == nil && b.sql == b.page.sql && b.waiting.map(\.sql) == ["update users set name = 'Ida' where id = 2"] && b.hidden.count == 1, "\(b.sql)")
         // The same when someone goes elsewhere.
-        b.takeBack(); b.clearConditions(); await settle(); mouse(grid.rows, spot(3, "name"), clicks: 2); grid.editor!.text = "Max"; b.go(to: table("orders")); await settle(); #expect(grid.editor == nil && b.page.table?.name == "orders" && b.unsaved == 1 && b.remark?.button == "Show It", "\(String(describing: b.remark))"); b.act(); await settle(); #expect(b.changed.values.first == "Max")
+        b.takeBack(); b.clearConditions(); await settle(); mouse(grid.rows, spot(3, "name"), clicks: 2); grid.editor!.text = "Max"; b.go(to: table("orders")); await settle(); #expect(grid.editor == nil && b.page.table?.name == "orders" && b.unsaved == 1 && b.hidden.count == 1, "\(String(describing: b.remark))"); b.showHidden(); await settle(); #expect(b.changed.values.first == "Max")
     }
     @Test func saysWhyAValueIsFixed() async {
         defer { r.end() }; let own = LivePostgres.shopOfItsOwn(); _ = LivePostgres.psql(own, "alter table plain add column twice int generated always as (a * 2) stored; create table keyed (id int primary key, n int, twice int generated always as (n * 2) stored); insert into keyed values (1, 2)"); await start(["dev": own, "prod": own])

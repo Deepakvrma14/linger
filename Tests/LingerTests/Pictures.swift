@@ -43,6 +43,14 @@ extension Windows {
         b.takeBack(); change(3, "name", "Zoë O'Hara"); change(5, "status", "archived"); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.4); take(r, "\(wish)-k-saved"); change(3, "age", "old"); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.4); take(r, "\(wish)-l-not-saved"); b.takeBack()
         r.window.setContentSize(NSSize(width: 740, height: 480)); b.add(.test("status", .is, "active")); _ = await r.wait { !b.isBusy }; change(1, "name", "Ida"); change(2, "name", "Max"); await r.pause(0.6); take(r, "\(wish)-m-half"); r.window.setContentSize(NSSize(width: 560, height: 400)); await r.pause(0.6); take(r, "\(wish)-n-least"); b.takeBack(); r.model.machineNames = ["warehouse-dev", "reports-dev"]; r.model.databases.add(); await r.pause(0.6); take(r, "\(wish)-o-form")
     }
+    /// Changes in several tables, seen from one of them.
+    @Test func elsewhere() async {
+        let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
+        let r = Rig { $0.theme = wish }; defer { r.end() }; r.home.write("config/databases.conf", "[dev]\nhost = \(LivePostgres.folder)\nuser = me\ndatabase = \(LivePostgres.shopOfItsOwn())\n"); r.model.databases.refresh(); let b = r.model.databases.browse("dev"); _ = await r.wait { b.phase == .open && !b.isBusy }
+        func go(_ table: String) async { b.go(to: b.catalog!.find(schema: nil, name: table)!); _ = await r.wait { !b.isBusy }; await r.pause(0.4) }; func change(_ row: Int, _ name: String, _ to: String?) { b.change(row: row, column: b.page.columns.firstIndex { $0.name == name }!, to: to) }
+        await go("users"); change(3, "name", "Zoë O'Hara"); await go("orders"); r.window.makeFirstResponder(r.main.browserView.grid.rows); await r.pause(0.3); take(r, "\(wish)-v-elsewhere"); change(2, "status", "paid"); change(4, "status", "paid"); await r.pause(0.3); take(r, "\(wish)-w-both")
+        r.window.setContentSize(NSSize(width: 740, height: 480)); await r.pause(0.5); take(r, "\(wish)-x-both-narrow"); r.window.setContentSize(NSSize(width: 560, height: 400)); await r.pause(0.5); take(r, "\(wish)-y-both-least")
+    }
     /// What is asked before rows elsewhere go along with a deletion.
     @Test func deleting() async {
         let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
