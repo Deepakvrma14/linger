@@ -5,13 +5,13 @@ import Foundation
 public struct Waiting: Equatable, Sendable {
     /// One row of a table, as it is on screen.
     public struct Row: Sendable {
-        public let table: Relation, facts: TableFacts, row: [String: String?]
-        public init(table: Relation, facts: TableFacts, row: [String: String?]) { self.table = table; self.facts = facts; self.row = row }
+        public let table: Relation, facts: TableFacts, row: [String: String?], spelling: Spelling?
+        public init(table: Relation, facts: TableFacts, row: [String: String?], spelling: Spelling? = nil) { self.table = table; self.facts = facts; self.row = row; self.spelling = spelling }
         var id: RowChange.ID? { RowChange(table, facts, row: row)?.id }
-        /// The same row once these have been saved. `stored`: those rows as they are now. Only what was written there is certainly nobody else's work.
-        public func after(_ done: [RowChange], _ stored: [[String: String?]]) -> Row {
-            guard let id, let i = done.firstIndex(where: { $0.id == id }), done[i].kind == .values else { return self }
-            return Row(table: table, facts: facts, row: row.merging(stored[i].filter { n, _ in done[i][n] != nil }) { $1 })
+        /// The same row once these have been saved. `stored`: those rows as they are now. Only what was written there is certainly nobody else's work. `other`: how dates are written in that.
+        public func after(_ done: [RowChange], _ stored: [[String: String?]], as other: Spelling? = nil) -> Row {
+            guard other == spelling, let id, let i = done.firstIndex(where: { $0.id == id }), done[i].kind == .values else { return self }
+            return Row(table: table, facts: facts, row: row.merging(stored[i].filter { n, _ in done[i][n] != nil }) { $1 }, spelling: spelling)
         }
     }
     public typealias Cell = (row: Row, column: String)
@@ -38,6 +38,8 @@ public struct Waiting: Equatable, Sendable {
     private(set) var steps: [Step] = []
     /// The number of the latest step. What is being saved knows by it what came later.
     public private(set) var last = 0
+    /// How dates are written in all of it.
+    public private(set) var spelling: Spelling?
 
     public init() {}
     public var isEmpty: Bool { all.isEmpty }
@@ -100,6 +102,11 @@ public struct Waiting: Equatable, Sendable {
         }
         return order
     }
+
+    /// Whether something can come to it in which dates are written like that. Two ways in one list could never be told apart again. What can come back with a step counts, too.
+    public func takes(_ other: Spelling?) -> Bool { other == spelling || !made.contains(where: \.isDated) && !steps.contains { $0.parts.contains { $0.old?.isDated == true || $0.new?.isDated == true } } }
+    /// From now on they are written like that. False when it can't be.
+    @discardableResult public mutating func spell(as other: Spelling?) -> Bool { guard takes(other) else { return false }; spelling = other; return true }
 
     // MARK: Changing something
 

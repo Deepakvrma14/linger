@@ -134,6 +134,8 @@ public struct Column: Codable, Equatable, Sendable, Identifiable {
     /// All values there are, or the usual ones when there are only a few.
     public var values: [String] = []
     public var id: String { name }
+    /// The same value is written in another way once someone has set that differently. So it is for anything of which nobody here can say that it isn't.
+    public var isDated: Bool { [.moment, .day, .time, .list, .other].contains(type.hasSuffix("[]") ? ValueKind(type: String(type.dropLast(2))) : kind) }
 
     public init(number: Int, name: String, type: String, kind: ValueKind? = nil, isRequired: Bool = false, standard: String? = nil, values: [String] = []) { self.number = number; self.name = name; self.type = type; self.kind = kind ?? ValueKind(type: type); self.isRequired = isRequired; self.standard = standard; self.values = values }
 }
@@ -207,6 +209,9 @@ public struct TableFacts: Equatable, Sendable {
     public func isIndexed(_ column: String) -> Bool { primaryKey.first == column || indexes.contains { $0.columns.first == column && !$0.isPartial } }
     /// The columns that tell one row from all others.
     public var identity: [String] { !primaryKey.isEmpty ? primaryKey : indexes.first { i in i.isUnique && i.isValid && !i.isPartial && !i.columns.isEmpty && i.columns.allSatisfy { self[$0]?.isRequired == true } }?.columns ?? [] }
+
+    /// The same text can be another row once someone has set differently how that is written.
+    public var hasDatedKey: Bool { identity.contains { self[$0]?.isDated == true } }
 
     public static func query(_ table: UInt32) -> String {
         func names(_ numbers: String, of table: String) -> String { "(select json_agg(a.attname order by k.n) from unnest(\(numbers)) with ordinality k(number, n) left join pg_attribute a on a.attrelid = \(table) and a.attnum = k.number)" }

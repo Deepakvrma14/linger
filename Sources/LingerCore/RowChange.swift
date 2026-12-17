@@ -13,6 +13,14 @@ public struct Exact: Hashable, Sendable {
     public func hash(into h: inout Hasher) { guard var t = text else { h.combine(0); return }; t.withUTF8 { h.combine(bytes: UnsafeRawBufferPointer($0)) } }
 }
 
+/// How the server writes dates, times and intervals, and how it reads them. Someone can set that for a connection, and then the same text can be another day.
+public struct Spelling: Hashable, Sendable {
+    public var dates, intervals, zone: String
+    public init(dates: String = "", intervals: String = "", zone: String = "") { self.dates = dates; self.intervals = intervals; self.zone = zone }
+    /// Sets it for one transaction. What isn't known stays as it is.
+    public var sql: String { "select " + [("DateStyle", dates), ("IntervalStyle", intervals), ("TimeZone", zone)].filter { !$0.1.isEmpty }.map { "pg_catalog.set_config('\($0)', \(sqlText($1)), true)" }.joined(separator: ", ") }
+}
+
 /// What someone has changed in one row of a table, and how that is written, checked and taken back.
 /// It knows the row by its key, so it still finds it when the rows are in another order.
 public struct RowChange: Equatable, Sendable {
@@ -49,6 +57,8 @@ public struct RowChange: Equatable, Sendable {
     /// It stays as it is, whatever that is.
     public mutating func leave(_ column: String) { values.removeAll { $0.column == column } }
     mutating func ignore(_ columns: Set<String>) { if kind == .gone { known.formUnion(columns) } }
+    /// There is something in it that depends on how dates are written.
+    var isDated: Bool { facts.hasDatedKey && kind != .new || (kind == .new ? Array(row.keys) : checked).contains { facts[$0]?.isDated == true } }
     /// It is all as it was.
     public var isEmpty: Bool { kind == .values && values.isEmpty }
     /// How many things are different.

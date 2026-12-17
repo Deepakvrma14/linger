@@ -13,6 +13,8 @@ final class PostgresLibrary: @unchecked Sendable {
     let finish: @convention(c) (Link) -> Void
     let status, transactionStatus, socket, singleRows: @convention(c) (Link) -> Int32
     let errorMessage: @convention(c) (Link) -> Words?
+    /// What the server says by itself whenever it changes.
+    let parameter: @convention(c) (Link, Words) -> Words?
     /// Any number of statements, or exactly one.
     let send: @convention(c) (Link, Words) -> Int32
     let sendOne: @convention(c) (Link, Words, Int32, Nothing?, Nothing?, Nothing?, Nothing?, Int32) -> Int32
@@ -40,7 +42,7 @@ final class PostgresLibrary: @unchecked Sendable {
         guard let file = dlopen(path, RTLD_NOW | RTLD_LOCAL), let stop = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "abort") else { return nil }
         var isWhole = true
         func f<T>(_ name: String) -> T { let p = dlsym(file, name); if p == nil { isWhole = false }; return unsafeBitCast(p ?? stop, to: T.self) }
-        connect = f("PQconnectdbParams"); finish = f("PQfinish"); status = f("PQstatus"); transactionStatus = f("PQtransactionStatus"); socket = f("PQsocket"); singleRows = f("PQsetSingleRowMode"); errorMessage = f("PQerrorMessage")
+        connect = f("PQconnectdbParams"); finish = f("PQfinish"); status = f("PQstatus"); transactionStatus = f("PQtransactionStatus"); socket = f("PQsocket"); singleRows = f("PQsetSingleRowMode"); errorMessage = f("PQerrorMessage"); parameter = f("PQparameterStatus")
         send = f("PQsendQuery"); sendOne = f("PQsendQueryParams"); next = f("PQgetResult"); clear = f("PQclear"); replyStatus = f("PQresultStatus"); rowCount = f("PQntuples"); columnCount = f("PQnfields"); command = f("PQcmdStatus"); problem = f("PQresultErrorField")
         columnName = f("PQfname"); columnTable = f("PQftable"); columnType = f("PQftype"); columnNumber = f("PQftablecol"); isNull = f("PQgetisnull"); length = f("PQgetlength"); value = f("PQgetvalue")
         canceller = f("PQgetCancel"); cancel = f("PQcancel"); freeCanceller = f("PQfreeCancel"); onNotice = f("PQsetNoticeReceiver"); copyData = f("PQgetCopyData"); endCopy = f("PQputCopyEnd"); free = f("PQfreemem")
@@ -69,6 +71,8 @@ final class Postgres: @unchecked Sendable {
         var seconds = 0.0
         /// What went along with it, at the last one of several changes.
         var along: [Along] = []
+        /// How dates are written in it. Nil when it has changed that itself.
+        var spelling: Spelling?
         /// The first row, with the names of its columns.
         var first: [String: String?] { Dictionary(zip(columns.map(\.name), rows.first ?? []), uniquingKeysWith: { $1 }) }
     }
@@ -120,6 +124,7 @@ final class Postgres: @unchecked Sendable {
         var work = 0, stoppedWork = 0
         /// They happen inside a transaction that someone has opened.
         var isInside = false
+        var spelling: Spelling?
         var isStopped: Bool { work != 0 && work <= stoppedWork }
     }
     private let library: PostgresLibrary
@@ -135,6 +140,9 @@ final class Postgres: @unchecked Sendable {
     var transaction: Transaction { state.withLockUnchecked { $0.transaction } }
     var isOpen: Bool { state.withLockUnchecked { $0.link != nil && !$0.isClosing } }
     var isBusy: Bool { state.withLockUnchecked { $0.work != 0 } }
+    /// How it writes dates at the moment, and reads them.
+    var spelling: Spelling? { state.withLockUnchecked { $0.spelling } }
+    private func spelling(of link: OpaquePointer) -> Spelling { func get(_ name: String) -> String { library.parameter(link, name).map { String(cString: $0) } ?? "" }; return Spelling(dates: get("DateStyle"), intervals: get("IntervalStyle"), zone: get("TimeZone")) }
 
     private func work<T: Sendable>(_ body: @escaping @Sendable () -> Result<T, Problem>) async throws(Problem) -> T {
         // It has its number from the moment it is asked for. So it can be stopped before it begins.
@@ -166,8 +174,8 @@ final class Postgres: @unchecked Sendable {
                 let me = Unmanaged<Postgres>.fromOpaque(box).takeUnretainedValue()
                 if let text = me.library.problem(result, 77).map({ String(cString: $0) }) { me.notes.append(text) }
             }, Unmanaged.passUnretained(self).toOpaque())
-            let canceller = Canceller(library, link)
-            let isWanted = state.withLockUnchecked { s in if s.isClosing { return false }; s.link = link; s.canceller = canceller; return true }
+            let canceller = Canceller(library, link), spelling = spelling(of: link)
+            let isWanted = state.withLockUnchecked { s in if s.isClosing { return false }; s.link = link; s.canceller = canceller; s.spelling = spelling; return true }
             guard isWanted else { library.finish(link); return .failure(Problem(text: "Closed.", isLost: true)) }
             return .success(())
         }
@@ -262,15 +270,15 @@ final class Postgres: @unchecked Sendable {
     struct Along: Equatable, Sendable { var table: String, gone = 0, changed = 0, isEmptied = false, isAtMost = false; static let unknown = Along(table: "") }
 
     /// Makes all of them, or none. `patience`: how long it waits for a row that someone else is changing.
-    /// `along`: what someone knows will go along. When it is more than that, nothing is done. `final`: asks for a row once more when everything is done, because a trigger can have gone on changing it.
-    func edit(_ all: [Edit], along known: [Along] = [], patience: Double = 10, final: @escaping @Sendable (Int, Answer) -> String? = { _, _ in nil }) async throws(Problem) -> [Answer] {
+    /// `spelling`: how dates are written in them. Someone can have set that differently since. `along`: what someone knows will go along. When it is more than that, nothing is done. `final`: asks for a row once more when everything is done, because a trigger can have gone on changing it.
+    func edit(_ all: [Edit], as spelling: Spelling? = nil, along known: [Along] = [], patience: Double = 10, final: @escaping @Sendable (Int, Answer) -> String? = { _, _ in nil }) async throws(Problem) -> [Answer] {
         try await work { [self] in
             guard transaction != .failed else { return .failure(.isBroken) }
             guard !all.isEmpty else { return .success([]) }
             // Each of these only turns out on the way, and once.
             var way = Way(), first: Problem?
             while true {
-                let before = way, r = edit(all, known, patience, final, &way)
+                let before = way, r = edit(all, spelling, known, patience, final, &way)
                 guard case .failure(let p) = r else { return r }
                 // When it is the same in another way, it was known before which one it is about.
                 guard way != before else { if p.index == nil, let first, (first.code, first.text, first.detail) == (p.code, p.text, p.detail) { return .failure(first) }; return r }
@@ -281,7 +289,7 @@ final class Postgres: @unchecked Sendable {
     /// `holds`: someone can be allowed to delete a row and not to change it, and then it can't be held either. Such a row is looked at once more when it goes. `isTogether`: rows that name each other can only go at the same moment.
     private struct Way: Equatable { var holds = true, isTogether = false }
 
-    private func edit(_ all: [Edit], _ known: [Along], _ patience: Double, _ final: (Int, Answer) -> String?, _ way: inout Way) -> Result<[Answer], Problem> {
+    private func edit(_ all: [Edit], _ spelling: Spelling?, _ known: [Along], _ patience: Double, _ final: (Int, Answer) -> String?, _ way: inout Way) -> Result<[Answer], Problem> {
         let isInside = transaction == .open, holds = way.holds; var hasBegun = false
         let refused = Problem(text: "The database didn’t take this change.", hint: "A trigger or a rule there prevents it.", code: Problem.refused)
         func undo(_ p: Problem, _ i: Int? = nil) -> Result<[Answer], Problem> {
@@ -293,7 +301,7 @@ final class Postgres: @unchecked Sendable {
         func several(_ n: Int) -> Problem { Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
 
         // All rows are looked at first, and held. What is done to one of them can take another one along, or change it, and that isn't someone else's work.
-        let start = isInside ? ["savepoint linger_run"] : ["begin", "set local lock_timeout = \(Int(patience * 1000))"], looked = all.indices.filter { all[$0].check != nil }
+        let now = self.spelling, other = spelling.flatMap { $0 == now ? nil : $0 }, start = (isInside ? ["savepoint linger_run"] : ["begin", "set local lock_timeout = \(Int(patience * 1000))"]) + [other?.sql].compactMap(\.self), looked = all.indices.filter { all[$0].check != nil }
         func isHeld(_ e: Edit) -> Bool { !e.hold.isEmpty && (!e.isDeletion || holds) }
         let checks = looked.map { i -> String in let e = all[i]; return e.check! + (isHeld(e) ? " " + e.hold : "") }, first = tell(start + checks + Self.counting + [Self.tally])
         hasBegun = !first.done.isEmpty || first.problem?.wasSent == true
@@ -366,8 +374,8 @@ final class Postgres: @unchecked Sendable {
         if !along.allSatisfy({ a in known.contains { $0.table == a.table && $0.gone >= a.gone && $0.changed >= a.changed && (!a.isEmptied || $0.isEmptied) } }) { return undo(Problem(text: "Other rows go along with this.", code: Problem.more, along: along)) }
         // From here on there is no way back, so this is the last moment to stop.
         if state.withLockUnchecked({ $0.isStopped }) { _ = tell(isInside ? Self.undo : "rollback", isLast: true); return .failure(.stopped) }
-        // Some rules are only checked here, and then nothing is kept.
-        if case .failure(var p) = tell(isInside ? Self.keep : "commit", isLast: true) { p.isUnknown = p.isLost && !isInside; return .failure(p) }
+        // Some rules are only checked here, and then nothing is kept. Someone's own transaction goes on as they have set it.
+        if case .failure(var p) = tell(isInside ? (other == nil ? "" : (now ?? Spelling()).sql + "; ") + Self.keep : "commit", isLast: true) { p.isUnknown = p.isLost && !isInside; return .failure(p) }
         return .success(done)
     }
 
@@ -433,16 +441,18 @@ final class Postgres: @unchecked Sendable {
         guard !sql.utf8.contains(0) else { return .failure(.hasEnd) }
         let number = Self.numbers.withLock { $0 += 1; return $0 }
         if !isLast, state.withLockUnchecked({ $0.isStopped }) { return .failure(.stopped) }
-        guard let link = state.withLockUnchecked({ s -> OpaquePointer? in if s.isClosing { return nil }; if s.link != nil { s.running = number }; return s.link }) else { return .failure(Problem(text: "There is no connection.", isLost: true)) }
+        let (found, before) = state.withLockUnchecked { s -> (OpaquePointer?, Spelling?) in if s.isClosing { return (nil, nil) }; if s.link != nil { s.running = number }; return (s.link, s.spelling) }
+        guard let link = found else { return .failure(Problem(text: "There is no connection.", isLost: true)) }
         notes = []; let start = Date()
         var r: Result<Answer, Problem> = send(library, link, sql) == 1 ? rest(link) : .failure(Problem(text: Self.reason(library.errorMessage(link).map { String(cString: $0) } ?? "")))
         let isBad = library.status(link) != 0, now: Transaction = switch library.transactionStatus(link) { case 2: .open; case 3: .failed; default: .none }
-        let wasStopped = state.withLockUnchecked { s in let was = s.stopped == number; s.running = 0; s.transaction = isBad ? .none : now; return was }
+        let after = isBad ? before : spelling(of: link)
+        let wasStopped = state.withLockUnchecked { s in let was = s.stopped == number; s.running = 0; s.transaction = isBad ? .none : now; s.spelling = after; return was }
         // A cancel that is still on its way would hit the next statement. It can take very long without a network, and then it's better to go on with another connection.
         var isLate = false
         if !isBad { if cancelling.lock(before: Date(timeIntervalSinceNow: 3)) { cancelling.unlock() } else if now == .none { isLate = true } else { cancelling.lock(); cancelling.unlock() } }
         switch r {
-        case .success(var a): a.seconds = Date().timeIntervalSince(start); a.notes = notes; r = .success(a)
+        case .success(var a): a.seconds = Date().timeIntervalSince(start); a.notes = notes; a.spelling = before == after ? after : nil; r = .success(a)
         case .failure(var p): p.wasStopped = wasStopped && (p.code == "57014" || isBad); p.isLost = isBad; r = .failure(p)
         }
         if isBad || isLate { drop() }
