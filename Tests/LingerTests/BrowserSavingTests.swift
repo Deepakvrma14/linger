@@ -431,9 +431,10 @@ extension Windows.BrowserTests {
     @Test(arguments: [5, 20]) func nothingGoesUnseen(seed: Int) async { let wrong = await play(seed, isCalm: true); #expect(wrong.isEmpty, "\(wrong.joined(separator: "\n"))") }
     @Test(arguments: [128, 145]) func nothingGoesUnseenInAHurry(seed: Int) async { let wrong = await play(seed, isCalm: false); #expect(wrong.isEmpty, "\(wrong.joined(separator: "\n"))") }
 
-    /// As many as someone has time for: `LINGER_SEEDS=300`.
+    /// As many as someone has time for: `LINGER_SEEDS=300`, and others than usual with `LINGER_FROM=5000`.
+    static func seeds(_ first: Int) -> Range<Int> { func n(_ name: String) -> Int? { ProcessInfo.processInfo.environment[name].flatMap(Int.init) }; let from = n("LINGER_FROM") ?? first; return from..<from + (n("LINGER_SEEDS") ?? 0) }
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LINGER_SEEDS"] != nil)) func nothingEverGoesUnseen() async {
-        for seed in 1000..<1000 + (Int(ProcessInfo.processInfo.environment["LINGER_SEEDS"] ?? "") ?? 0) { let wrong = await play(seed, isCalm: seed % 2 == 0); #expect(wrong.isEmpty, "seed \(seed): \(wrong.joined(separator: "\n"))") }
+        for seed in Self.seeds(1000) { let wrong = await play(seed, isCalm: seed % 2 == 0); #expect(wrong.isEmpty, "seed \(seed): \(wrong.joined(separator: "\n"))") }
     }
 
     /// Someone has heard of one change to a row that is to go. Whatever happens to the row after that is news again.

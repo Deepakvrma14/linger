@@ -103,10 +103,14 @@ public struct Waiting: Equatable, Sendable {
         return order
     }
 
-    /// Whether something can come to it in which dates are written like that. Two ways in one list could never be told apart again. What can come back with a step counts, too.
-    public func takes(_ other: Spelling?) -> Bool { other == spelling || !made.contains(where: \.isDated) && !steps.contains { $0.parts.contains { $0.old?.isDated == true || $0.new?.isDated == true } } }
-    /// From now on they are written like that. False when it can't be.
-    @discardableResult public mutating func spell(as other: Spelling?) -> Bool { guard takes(other) else { return false }; spelling = other; return true }
+    /// Whether something can come to it in which dates are written like that. Two ways in one list could never be told apart again.
+    public func takes(_ other: Spelling?) -> Bool { other == spelling || !made.contains(where: \.isDated) }
+    /// From now on they are written like that. False when it can't be. A step back to one that was written differently would mean another day, so it is forgotten.
+    @discardableResult public mutating func spell(as other: Spelling?) -> Bool {
+        guard other != spelling else { return true }; guard takes(other) else { return false }
+        for i in steps.indices { steps[i].parts.removeAll { $0.old?.isDated == true || $0.new?.isDated == true } }
+        steps.removeAll(where: \.parts.isEmpty); spelling = other; return true
+    }
 
     // MARK: Changing something
 

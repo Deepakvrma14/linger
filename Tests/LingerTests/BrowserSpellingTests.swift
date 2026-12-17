@@ -66,8 +66,13 @@ extension Windows.BrowserTests {
     @Test func aStepBackCountsToo() async {
         let name = own(Self.tasks), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
         await run(r, b, "set datestyle to 'SQL, DMY'"); await go(r, b, "task"); change(b, at(b, "1"), "name", "x"); change(b, at(b, "1"), "due", "05/06/2026"); b.leave([b.cell(place(b, at(b, "1"), "due"))!]); #expect(b.unsaved == 1)
-        await run(r, b, "reset datestyle"); change(b, at(b, "2"), "due", "2026-07-08"); b.takeBackLast(); if b.unsaved == 1 { b.takeBackLast() }; await save(r, b)
-        #expect(tasks(name).hasPrefix("1 x 2026-06-05 0, 2 b 2026-01-02"), "\(tasks(name)), \(said(b))")
+        await run(r, b, "reset datestyle"); b.takeBackLast(); #expect(b.unsaved == 2); await save(r, b); #expect(tasks(name).hasPrefix("1 x 2026-06-05 0, 2 b 2026-01-02"), "\(tasks(name)), \(said(b))")
+    }
+    /// What has been set back by hand doesn't wait any more, so it is in nobody's way.
+    @Test func nothingIsRefusedWhenNothingWaits() async {
+        let name = own(Self.tasks), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
+        await go(r, b, "task"); change(b, at(b, "1"), "due", "2026-07-08"); change(b, at(b, "1"), "due", "2026-02-01"); change(b, at(b, "2"), "name", "x"); await save(r, b); #expect(b.unsaved == 0); await run(r, b, "set datestyle to 'SQL, DMY'"); change(b, at(b, "2"), "due", "05/06/2026"); #expect(b.unsaved == 1, "\(said(b))")
+        b.takeBackLast(); b.takeBackLast(); #expect(b.unsaved == 0, "\(b.sql)"); change(b, at(b, "2"), "due", "05/06/2026"); await save(r, b); #expect(tasks(name).hasPrefix("1 a 2026-02-01 0, 2 x 2026-06-05"), "\(tasks(name)), \(said(b))")
     }
     /// In someone's own transaction, everything is afterwards as they have set it.
     @Test func whatIsSetStaysSet() async {
@@ -163,7 +168,7 @@ extension Windows.BrowserTests {
         }
         func moment(_ day: String, _ hour: Int, _ s: Spelling) -> String { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: s.zone)!; let p = day.split(separator: "-").map { Int($0)! }; return String(Int(c.date(from: DateComponents(year: p[0], month: p[1], day: p[2], hour: hour))!.timeIntervalSince1970)) }
         // What is there, what waits for each day, what waited before each step, and which day each row on screen is.
-        var there = read(), mine: [String: Row?] = [:], past: [[String: Row?]] = [], kept: [String: Row]?, before: [String: Row]?, rows: [String] = [], trace: [String] = [], wrong: [String] = [], n = 0, free = later
+        var there = read(), mine: [String: Row?] = [:], past: [(day: String, old: Row??)] = [], kept: [String: Row]?, before: [String: Row]?, rows: [String] = [], trace: [String] = [], wrong: [String] = [], n = 0, free = later
         await go(r, b, "shift"); b.sort(by: "day", isDown: false); await settled(r, b)
         func look(_ what: String) {
             if b.page.table?.name == "shift" {
@@ -175,30 +180,30 @@ extension Windows.BrowserTests {
             let now = read(), expected = kept ?? there; if now != expected { wrong.append("there is \(now.filter { expected[$0.key] != $0.value }) instead of \(expected.filter { now[$0.key] != $0.value })") }
         }
         /// Something someone does to what waits. When it makes no difference, it is no step.
-        func step(_ body: () -> Void, _ model: (inout [String: Row?]) -> Void) -> Bool { let old = b.waiting.map(\.sql); body(); guard b.waiting.map(\.sql) != old else { return false }; past.append(mine); model(&mine); return true }
+        func step(_ day: String, _ body: () -> Void, _ model: (inout [String: Row?]) -> Void) -> Bool { let old = b.waiting.map(\.sql); body(); guard b.waiting.map(\.sql) != old else { return false }; past.append((day, mine[day])); model(&mine); return true }
         func save() async {
-            b.save(); await settled(r, b); if b.problem?.question != nil { wrong.append("nobody else has changed anything") }
-            guard b.unsaved == 0 else { return }
+            b.save(); await settled(r, b); if b.problem?.text.hasPrefix("This can’t be saved as it is written") == true { b.takeBackLast(); b.save(); await settled(r, b) }; if b.problem?.question != nil { wrong.append("nobody else has changed anything") }
+            guard b.unsaved == 0, !mine.isEmpty else { return }
             before = mine.values.contains { $0 == nil } ? nil : there
             for (day, row) in mine { guard let row else { there[day] = nil; continue }; let new = there[day]!.merging(row) { $1 }; there[day] = nil; there[row["day"] ?? day] = new.filter { $0.key != "day" } }
-            mine = [:]; past = []
+            past.removeAll { mine.keys.contains($0.day) }; mine = [:]
         }
         look("begin")
         for i in 0..<steps where wrong.isEmpty {
             let isHere = b.page.table?.name == "shift", s = b.page.spelling ?? Spelling(), k = isHere ? Int.random(in: 0..<rows.count, using: &luck) : 0, day = isHere ? rows[k] : ""; var what = "", isStep = true; n += 1
             if b.remark?.button != "Put Back" { before = nil }
             switch Int.random(in: 0..<100, using: &luck) {
-            case 0..<20 where isHere: what = "\(day).who = M\(n)"; isStep = step { change(b, k, "who", "M\(n)") } _: { $0[day, default: [:]]?["who"] = "M\(n)" }
-            case 20..<34 where isHere: let due = days.randomElement(using: &luck)!; what = "\(day).due = \(written(due, s))"; isStep = step { change(b, k, "due", written(due, s)) } _: { $0[day, default: [:]]?["due"] = due }
-            case 34..<44 where isHere: let d = days.randomElement(using: &luck)!, h = Int.random(in: 0...23, using: &luck), text = written(d, s) + (h < 10 ? " 0" : " ") + "\(h):00"; what = "\(day).at = \(text)"; isStep = step { change(b, k, "at", text) } _: { $0[day, default: [:]]?["at"] = moment(d, h, s) }
-            case 44..<48 where isHere && !free.isEmpty: let d = free.remove(at: Int.random(in: 0..<free.count, using: &luck)); what = "\(day).day = \(written(d, s))"; isStep = step { change(b, k, "day", written(d, s)) } _: { $0[day, default: [:]]?["day"] = d }
-            case 48..<53 where isHere && rows.count > 8: what = "delete \(day)"; isStep = step { b.deleteRows(k...k) } _: { $0.updateValue(nil, forKey: day) }
-            case 53..<58: let old = b.waiting.map(\.sql); b.takeBackLast(); what = "Esc"; if b.waiting.map(\.sql) != old { mine = past.popLast() ?? [:] }
+            case 0..<20 where isHere: what = "\(day).who = M\(n)"; isStep = step(day) { change(b, k, "who", "M\(n)") } _: { $0[day, default: [:]]?["who"] = "M\(n)" }
+            case 20..<34 where isHere: let due = days.randomElement(using: &luck)!; what = "\(day).due = \(written(due, s))"; isStep = step(day) { change(b, k, "due", written(due, s)) } _: { $0[day, default: [:]]?["due"] = due }
+            case 34..<44 where isHere: let d = days.randomElement(using: &luck)!, h = Int.random(in: 0...23, using: &luck), text = written(d, s) + (h < 10 ? " 0" : " ") + "\(h):00"; what = "\(day).at = \(text)"; isStep = step(day) { change(b, k, "at", text) } _: { $0[day, default: [:]]?["at"] = moment(d, h, s) }
+            case 44..<48 where isHere && !free.isEmpty: let d = free.remove(at: Int.random(in: 0..<free.count, using: &luck)); what = "\(day).day = \(written(d, s))"; isStep = step(day) { change(b, k, "day", written(d, s)) } _: { $0[day, default: [:]]?["day"] = d }
+            case 48..<53 where isHere && rows.count > 8: what = "delete \(day)"; isStep = step(day) { b.deleteRows(k...k) } _: { $0.updateValue(nil, forKey: day) }
+            case 53..<58: let old = b.waiting.map(\.sql); b.takeBackLast(); what = "Esc"; if b.waiting.map(\.sql) != old, let p = past.popLast() { mine[p.day] = p.old }
             case 58..<70: let d = ["ISO, MDY", "ISO, DMY", "SQL, DMY", "SQL, MDY", "German, DMY", "Postgres, DMY", "Postgres, MDY"].randomElement(using: &luck)!; what = "set datestyle to '\(d)'"; await run(r, b, what)
             case 70..<76: let z = ["UTC", "Asia/Kolkata", "America/New_York"].randomElement(using: &luck)!; what = "set timezone to '\(z)'"; await run(r, b, what)
             case 76..<88: what = "⌘S"; await save()
             case 88..<91 where !b.isInTransaction: what = "the connection breaks off"; cut(name)
-            case 91..<94: what = "another page"; if isHere { await go(r, b, "users") } else { b.goBack(); await settled(r, b) }
+            case 91..<94: what = "another page"; if isHere { await go(r, b, "users") } else { b.goBack(); await settled(r, b); if b.problem != nil { b.reload(); await settled(r, b) } }
             case 94..<96 where !b.isInTransaction: what = "begin"; await run(r, b, what); if b.isInTransaction { kept = there }
             case 96..<98 where b.isInTransaction: let isKept = !mine.isEmpty || Bool.random(using: &luck); what = isKept ? "commit" : "rollback"; await run(r, b, what); if !isKept { there = kept! }; kept = nil; before = nil
             case 98..<100 where b.remark?.button == "Put Back" && before != nil && mine.isEmpty:
@@ -213,6 +218,6 @@ extension Windows.BrowserTests {
     }
     @Test(arguments: 1...4) func whateverIsSetEachDayIsTheOneThatWasMeant(seed: Int) async { let wrong = await work(seed); #expect(wrong.isEmpty, "\(wrong.joined(separator: "\n"))") }
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LINGER_SEEDS"] != nil)) func nothingIsEverMeantForAnotherDay() async {
-        for seed in 2000..<2000 + (Int(ProcessInfo.processInfo.environment["LINGER_SEEDS"] ?? "") ?? 0) { let wrong = await work(seed); #expect(wrong.isEmpty, "seed \(seed): \(wrong.joined(separator: "\n"))") }
+        for seed in Self.seeds(2000) { let wrong = await work(seed); #expect(wrong.isEmpty, "seed \(seed): \(wrong.joined(separator: "\n"))") }
     }
 }
