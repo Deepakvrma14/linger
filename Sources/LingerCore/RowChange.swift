@@ -134,7 +134,7 @@ public struct RowChange: Equatable, Sendable {
 
     // MARK: Read from SQL
 
-    /// The same row, with what someone has written about it instead. Nil when there is something in it that can't be known, or not be checked.
+    /// The same row, with what someone has written about it instead. Nil when there is something in it that can't be known, or not be checked, or only be refused.
     func rewritten(_ w: WrittenChange) -> RowChange? {
         guard w.isPlain else { return nil }
         var new = self; new.values = []
@@ -142,10 +142,10 @@ public struct RowChange: Equatable, Sendable {
         case .delete: new.kind = .gone
         case .update:
             new.kind = .values
-            for (n, v) in w.values { guard row.keys.contains(n), new[n] == nil, let value = facts.read(v, for: n) else { return nil }; new.values.append(Value(n, value)) }
+            for (n, v) in w.values { guard row.keys.contains(n), facts[n]?.isGenerated == false, new[n] == nil, let value = facts.read(v, for: n) else { return nil }; new.values.append(Value(n, value)) }
         case .insert:
             new.row = [:]
-            for (n, v) in w.values { guard facts[n] != nil, new.row[n] == nil else { return nil }; if v == .standard { continue }; guard let value = facts.read(v, for: n) else { return nil }; new.row.updateValue(value, forKey: n) }
+            for (n, v) in w.values { guard facts[n] != nil, new.row[n] == nil else { return nil }; if v == .standard { continue }; guard facts[n]?.isGenerated == false, let value = facts.read(v, for: n) else { return nil }; new.row.updateValue(value, forKey: n) }
         }
         return new
     }
@@ -158,7 +158,7 @@ public struct RowChange: Equatable, Sendable {
 extension TableFacts {
     /// What is written stands for this in the column. Nil when that depends on more than what is written.
     func read(_ value: WrittenChange.Value, for name: String) -> String?? {
-        guard let c = self[name], !c.isGenerated else { return nil }
+        guard let c = self[name] else { return nil }
         switch value {
         case .null: return .some(nil)
         case .text(let t): return .some(t)

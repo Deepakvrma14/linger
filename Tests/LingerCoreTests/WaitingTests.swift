@@ -168,6 +168,16 @@ private extension Waiting {
         #expect(changed("insert into users (name, plan, note) values ('b', 'pro', 'bb')") == ["b"] && changed("insert into users (name, plan, note) values ('x', 'free', 'cc')") == ["c"] && changed("insert into users (name) values ('z')") == ["a"], "when nothing speaks for another one, it's the first"); #expect(changed(all[2]) == ["c"])
         let r = read(w, "insert into users (name, plan, note) values ('c', 'free', upper('cc'))"); #expect(r.typed.first?.instead?.id == w.all[2].id)
     }
+    /// The server gives out the key by itself, and works out one more column. Neither can be written, and still the key says which row it is.
+    @Test func aKeyFromTheServerSaysWhichRowItIs() {
+        var id = column("id", required: true), sum = column("sum"); id.isGenerated = true; sum.isGenerated = true
+        let f = TableFacts(columns: [id, column("name"), sum], primaryKey: ["id"]), t = Relation(id: 7, name: "team"), one = Waiting.Row(table: t, facts: f, row: ["id": "1", "name": "Old", "sum": "s"]), two = Waiting.Row(table: t, facts: f, row: ["id": "2", "name": "Old", "sum": "s"])
+        var w = Waiting(); w.set([(one, "name")], to: "A"); w.remove([two]); w.add(RowChange(t, f, row: ["name": "n"], kind: .new)!); let r = read(w, w.sql.replacingOccurrences(of: "'A'", with: "'B'").replacingOccurrences(of: "where id = 2", with: "where id=2").replacingOccurrences(of: "('n')", with: "('m')"))
+        #expect(r.typed.isEmpty && r.changes.map(\.sql) == ["update team set name = 'B' where id = 1", "delete from team where id = 2", "insert into team (name) values ('m')"], "\(r.changes.map(\.sql)), \(r.typed.map(\.statement.text))")
+        // These can only be refused by the server, so they go there as they are. What it fills in can be named in a new row.
+        for s in ["update team set id = 5 where id = 1", "update team set name = 'B', sum = 'x' where id = 1", "insert into team (id, name) values (9, 'm')", "insert into team (sum) values ('x')"] { let r = read(w, s); #expect(r.changes.isEmpty && r.typed.count == 1, "\(s) → \(r.changes.map(\.sql))"); #expect((r.typed.first?.instead == nil) == s.contains("set id"), "\(s)") }
+        #expect(read(w, "insert into team (id, name) values (default, 'm')").changes.map(\.sql) == ["insert into team (name) values ('m')"])
+    }
     /// Whatever can wait here is read again as exactly that.
     @Test func everyValueIsReadAsItWasWritten() {
         let kinds: [(String, [String?])] = [("bigint", ["0", "-5", "9223372036854775807", nil]), ("integer", ["40.5", "1e3", "", "forty", "-1"]), ("numeric", ["0.10", "-1.5e-7", "NaN"]), ("real", ["0.1", "-3"]), ("boolean", ["t", "f", nil]), ("text", ["", " ", "it's", "a\\b\nc", "null", "'';--", "Zoë 👩🏽‍🚀", "$$", "e'x'", "caf\u{e9}", "cafe\u{301}", nil]), ("jsonb", ["{\"a\": [1, \"it's\"]}", "5"]), ("timestamp with time zone", ["2026-01-01 00:00:00+00"]), ("bytea", ["\\x00ff"]), ("text[]", ["{a,\"b c\"}"])]
