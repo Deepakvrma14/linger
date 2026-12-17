@@ -27,6 +27,31 @@ import Testing
         let all = SSHConfig.machines(at: "/h/.ssh/config", home: "/h", read: { files[$0] }, list: { p in p == "/h/.ssh/config.d/*" ? ["/h/.ssh/config.d/one", "/h/.ssh/config.d/two"] : [p] })
         #expect(all.map(\.name) == ["b", "c", "a"], "a file that includes itself doesn't go round for ever")
     }
+    /// Where something has to be watched, so that a machine that is added there is noticed: the files, and the folders in which others can appear or take their place.
+    @Test func saysWhereItCameFrom() {
+        let files = ["/h/.ssh/config": "Include config.d/* ~/work/*/ssh\nInclude /etc/missing\nHost a\n", "/h/.ssh/config.d/one": "Host b\n"]
+        let r = SSHConfig.read("/h/.ssh/config", home: "/h", read: { files[$0] }, list: { p in p == "/h/.ssh/config.d/*" ? ["/h/.ssh/config.d/one"] : p.contains("*") ? [] : [p] })
+        #expect(r.machines.map(\.name) == ["b", "a"] && Set(r.places) == ["/h/.ssh/config", "/h/.ssh", "/h/.ssh/config.d/one", "/h/.ssh/config.d", "/h/work", "/etc/missing", "/etc"], "\(r.places)")
+        #expect(Set(SSHConfig.read("/h/.ssh/config", home: "/h", read: { _ in nil }).places) == ["/h/.ssh/config", "/h/.ssh"], "it can still come")
+    }
+}
+
+@Suite struct MachineMemoryTests {
+    private let history = ["ssh b", "ssh b", "ssh a"], old = ["a", "b", "c"], day = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @Test func whatIsAddedComesFirstUntilItIsOpened() {
+        var m = MachineMemory(); m.look(at: old, day); #expect(m.new.isEmpty && m.order(old, history: history) == ["b", "a", "c"], "the first time, nothing is new")
+        let all = ["x", "a", "b", "c", "y"]; m.look(at: all, day); #expect(Set(m.new.keys) == ["x", "y"] && m.order(all, history: history) == ["x", "y", "b", "a", "c"]); m.look(at: all, day); #expect(m.order(all, history: history).first == "x", "also when it is read again")
+        m.open("y"); #expect(m.order(all, history: history) == ["x", "b", "y", "a", "c"], "\(m.order(all, history: history))"); m.look(at: all, day + 15 * 86400); #expect(m.new.isEmpty, "after two weeks, nobody is looking for it any more")
+    }
+    @Test func aFileThatIsJustBeingWrittenMakesNothingNew() {
+        var m = MachineMemory(); m.look(at: [], day); m.look(at: old, day); #expect(m.new.isEmpty, "nobody had any before"); m.look(at: old + ["x"], day); m.look(at: [], day); m.look(at: ["a"], day); m.look(at: old + ["x"], day)
+        #expect(Set(m.new.keys) == ["x"] && m.order(["a"], history: history) == ["a"], "\(m.new)")
+    }
+    @Test func whatIsOpenedHereCountsAsUsed() {
+        var m = MachineMemory(); m.look(at: old, day); m.open("c"); m.open("c"); m.open("c"); #expect(m.order(old, history: history) == ["c", "b", "a"]); for _ in 0..<500 { m.open("a") }; #expect(m.opened.count == 200)
+        let again = try? JSONDecoder().decode(MachineMemory.self, from: JSONEncoder().encode(m)); #expect(again == m); #expect((try? JSONDecoder().decode(MachineMemory.self, from: Data("{\"opened\": 3, \"showsAll\": true}".utf8)))?.showsAll == true, "what can't be read is left out, and nothing else")
+    }
 }
 
 @Suite struct RankingTests {

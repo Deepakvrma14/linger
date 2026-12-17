@@ -58,8 +58,11 @@ import SwiftUI
     private(set) var answered: Question?
     /// Moves on every few seconds, so "3m ago" stays true.
     private(set) var now = Date()
-    /// All machines in your SSH settings, the most used first.
+    /// All machines in your SSH settings: those that are new, and then the most used first.
     var machineNames: [String] = []
+    /// Added lately, and not opened yet.
+    var newMachines: Set<String> = []
+    var showsAllMachines = false
     /// Terminals without a connection to their machine right now.
     private(set) var away: Set<String> = [] { didSet { if away != oldValue { attention.away = away; refreshLine() } } }
     var isFullScreen = false
@@ -217,7 +220,7 @@ import SwiftUI
     func open(_ place: Place, folder: String? = nil, name: String? = nil, database: String? = nil, run commands: [String] = [], sshArguments: [String] = [], beside: Bool = false, select: Bool = true) -> String {
         var t = TerminalRecord(place: place)
         t.ownName = name; t.database = database; t.folder = folder ?? (place == .mac ? home : nil); t.sshArguments = sshArguments
-        workspace.add(t)
+        workspace.add(t); if case .machine(let name) = place { machines.opened(name) }
         if let here = workspace.selected, workspace[here]?.place == place, let i = workspace.inOrder.firstIndex(where: { $0.id == here }) {
             // A new one belongs right below the one it was opened from.
             let order = workspace.inOrder

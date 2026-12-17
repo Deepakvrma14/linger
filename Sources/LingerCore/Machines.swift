@@ -41,23 +41,65 @@ public enum SSHConfig {
         return all
     }
 
-    public static func machines(at path: String, home: String, read: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) }, list: (String) -> [String] = files) -> [Machine] {
-        var visited: Set<String> = []
+    public static func machines(at path: String, home: String, read: (String) -> String? = text, list: (String) -> [String] = files) -> [Machine] { self.read(path, home: home, read: read, list: list).machines }
+
+    /// `places`: where something has to change before there can be others. These are the files, and the folders where one can take the place of another or come along.
+    public static func read(_ path: String, home: String, read: (String) -> String? = text, list: (String) -> [String] = files) -> (machines: [Machine], places: [String]) {
+        var visited: Set<String> = [], places: Set<String> = []
+        func note(_ path: String) { places.insert(path); places.insert(NSString(string: path).deletingLastPathComponent) }
         func load(_ path: String) -> [Machine] {
-            guard visited.insert(path).inserted, let text = read(path) else { return [] }
+            guard visited.insert(path).inserted else { return [] }
+            note(path); guard let text = read(path) else { return [] }
             return machines(text) { pattern in
                 let full = pattern.hasPrefix("~/") ? home + pattern.dropFirst() : pattern.hasPrefix("/") ? pattern : home + "/.ssh/" + pattern
+                let parts = full.split(separator: "/"), fixed = parts.prefix { !$0.contains { "*?[".contains($0) } }
+                if fixed.count == parts.count { note(full) } else { places.insert("/" + fixed.joined(separator: "/")) }
                 return list(full).flatMap(load)
             }
         }
-        return load(path)
+        return (load(path), places.sorted())
     }
+    public static func text(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
 
     /// Files that match a pattern such as `config.d/*`.
     public static func files(_ pattern: String) -> [String] {
         var g = glob_t(); defer { globfree(&g) }
         guard glob(pattern, 0, nil, &g) == 0 else { return [] }
         return (0..<Int(g.gl_pathc)).compactMap { g.gl_pathv[$0].map { String(cString: $0) } }
+    }
+}
+
+/// Which machines have been there before, and which ones get used here.
+public struct MachineMemory: Codable, Equatable, Sendable {
+    /// Nil when there haven't been any yet.
+    private var seen: [String]?
+    /// Since when. Only those that nobody has opened yet, and only for two weeks.
+    public private(set) var new: [String: Date] = [:]
+    /// The latest is the last one.
+    public private(set) var opened: [String] = []
+    /// The whole list stays open.
+    public var showsAll = false
+
+    public init() {}
+
+    /// These are in the settings now. While they are being written there can be fewer for a moment, so one that has been there once never becomes new again.
+    public mutating func look(at names: [String], _ now: Date = Date()) {
+        new = new.filter { now.timeIntervalSince($0.value) < 14 * 86400 }
+        guard !names.isEmpty else { return }
+        guard let seen else { seen = names; return }
+        let old = Set(seen), more = names.filter { !old.contains($0) }
+        for n in more { new[n] = now }; if !more.isEmpty { self.seen = seen + more }
+    }
+    public mutating func open(_ name: String) { new[name] = nil; opened.append(name); if opened.count > 200 { opened.removeFirst(opened.count - 200) } }
+    /// Someone who has just added a machine is looking for that one. After that, the most used.
+    public func order(_ names: [String], history: [String]) -> [String] {
+        names.filter { new[$0] != nil } + rankMachines(names.filter { new[$0] == nil }, history: history + opened.map { "ssh " + $0 })
+    }
+
+    enum CodingKeys: String, CodingKey { case seen, new, opened, showsAll }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seen = try? c.decode([String].self, forKey: .seen); new = (try? c.decode([String: Date].self, forKey: .new)) ?? [:]; opened = (try? c.decode([String].self, forKey: .opened)) ?? []; showsAll = (try? c.decode(Bool.self, forKey: .showsAll)) ?? false
     }
 }
 

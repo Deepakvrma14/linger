@@ -43,8 +43,10 @@ While typing a command: Tab or → takes the grey text, ↓ goes into the list, 
 Quitting or closing the window ends nothing. A restart of the Mac does; Linger then opens the terminals again in their
 folders and offers to go on with the chats.
 
-**Machines** come from `~/.ssh/config`, which is only read. On the first visit Linger asks whether it may keep work
-running there. A yes puts a small program into `~/.linger` on that machine; Settings can remove it again.
+**Machines** come from `~/.ssh/config`, which is only read. One that is added there appears by itself, at the top and
+marked as new until it is opened. The round arrow next to Connect reads the file again. On the first visit Linger asks
+whether it may keep work running there. A yes puts a small program into `~/.linger` on that machine; Settings can
+remove it again.
 Files and pictures dropped on a terminal there are copied to `~/.linger/files` and stay until you delete them.
 When a machine is slow, the line at the top says why: a program that keeps its disk or CPU busy, too little memory, or
 a slow connection.

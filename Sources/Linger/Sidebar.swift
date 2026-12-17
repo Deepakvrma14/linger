@@ -79,7 +79,6 @@ private struct Footer: View {
 
 private struct TerminalList: View {
     let model: Model
-    @State private var showsAll = false
     var body: some View {
         ScrollViewReader { list in
         ScrollView {
@@ -93,9 +92,11 @@ private struct TerminalList: View {
                 }
                 let idle = model.machineNames.filter { name in !model.workspace.terminals.contains { $0.place == .machine(name) } }
                 if !idle.isEmpty {
-                    GroupTitle(title: "Connect", help: "", add: nil)
-                    ForEach(showsAll ? idle : Array(idle.prefix(5)), id: \.self) { name in MachineRow(model: model, name: name) }
-                    if idle.count > 5 { MoreRow(title: showsAll ? "Fewer" : "All \(idle.count) machines", isOpen: showsAll) { showsAll.toggle() } }
+                    // A new one takes nobody's place.
+                    let new = idle.filter(model.newMachines.contains), few = new.prefix(Machines.mostNew) + idle.filter { !new.contains($0) }.prefix(5), showsAll = model.showsAllMachines
+                    ConnectTitle(model: model)
+                    ForEach(showsAll ? idle : Array(few), id: \.self) { name in MachineRow(model: model, name: name, isNew: new.contains(name)) }
+                    if idle.count > few.count { MoreRow(title: showsAll ? "Fewer" : "All \(idle.count) machines", isOpen: showsAll) { model.machines.showAll(!showsAll) } }
                 }
             }
             .padding(.horizontal, 8).padding(.bottom, 12)
@@ -127,17 +128,37 @@ private struct GroupTitle: View {
     }
 }
 
+/// Above the machines from your SSH settings. They are read again by themselves when something changes there. The button is for whoever wants to be sure.
+private struct ConnectTitle: View {
+    let model: Model
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var isCalm
+    @State private var turns = 0.0
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("Connect").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.muted.color).lineLimit(1)
+            Spacer(minLength: 4)
+            Button { withAnimation(isCalm ? nil : .easeInOut(duration: 0.6)) { turns += 1 }; model.machines.sync() } label: {
+                Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold)).rotationEffect(.degrees(turns * 360))
+            }
+            .buttonStyle(QuietButton()).help("Read your SSH settings again").accessibilityLabel("Read your SSH settings again")
+        }
+        .padding(.leading, 8).frame(height: 26).padding(.top, 4)
+    }
+}
+
 /// A machine from your SSH settings, one click away.
 private struct MachineRow: View {
-    let model: Model, name: String
+    let model: Model, name: String, isNew: Bool
     @Environment(\.theme) private var theme
     @State private var isHovered = false
     var body: some View {
         Button { model.openMachine(name) } label: {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(theme.muted.color.opacity(isHovered ? 1 : 0.6)).frame(width: 14)
-                Text(name).font(.system(size: 13)).foregroundStyle(isHovered ? theme.text.color : theme.muted.color).lineLimit(1).truncationMode(.middle)
+                Text(name).font(.system(size: 13)).foregroundStyle(isHovered || isNew ? theme.text.color : theme.muted.color).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
+                if isNew { Text("new").font(.system(size: 11)).foregroundStyle(theme.muted.color).fixedSize() }
             }
             .padding(.horizontal, 8).frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 7).fill(theme.text.color.opacity(isHovered ? 0.05 : 0)))

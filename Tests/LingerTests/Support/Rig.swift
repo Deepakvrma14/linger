@@ -95,17 +95,21 @@ import Vision
     func lastVisible(_ id: String) -> String { controller(id).view.withTerminal { t in t.displayBuffer.lines[t.displayBuffer.yDisp + t.rows - 1].translateToString(trimRight: true) } }
 
     /// Everything that can be read in a part of the window, taken from a picture of it.
-    func words(in view: NSView) -> [String] {
+    func words(in view: NSView) -> [String] { read(view).map(\.text) }
+    /// Where a text is, counted from the top left.
+    func place(of text: String, in view: NSView) -> CGRect? { read(view).first { $0.text.contains(text) }?.box }
+    private func read(_ view: NSView) -> [(text: String, box: CGRect)] {
         view.layoutSubtreeIfNeeded()
         guard let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * 2), pixelsHigh: Int(view.bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return [] }
         image.size = view.bounds.size; view.cacheDisplay(in: view.bounds, to: image)
         if let file = ProcessInfo.processInfo.environment["LINGER_PICTURES"] { try? image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: file + "/\(Int(view.bounds.width)).png")) }
         // In pieces, because small text in a very wide picture isn't recognised.
-        return stride(from: 0, to: max(1, view.bounds.width - 200), by: 700).flatMap { x -> [String] in
+        return stride(from: 0, to: max(1, view.bounds.width - 200), by: 700).flatMap { x -> [(text: String, box: CGRect)] in
             let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
             guard let piece = image.cgImage?.cropping(to: CGRect(x: x * 2, y: 0, width: 1800, height: Double(image.pixelsHigh))) else { return [] }
             try? VNImageRequestHandler(cgImage: piece).perform([request])
-            return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            let width = Double(piece.width) / 2, height = Double(piece.height) / 2
+            return (request.results ?? []).compactMap { r in r.topCandidates(1).first.map { ($0.string, CGRect(x: x + r.boundingBox.minX * width, y: (1 - r.boundingBox.maxY) * height, width: r.boundingBox.width * width, height: r.boundingBox.height * height)) } }
         }
     }
 
