@@ -133,6 +133,8 @@ public struct RowChange: Equatable, Sendable {
         return "select \(told.map(sqlName).joined(separator: ", ")) from \(table.exact.sql) where \(key)"
     }
 
+    /// What of it the server has left as it was, because of a trigger or because it comes to the same. `stored` is the row as it is now.
+    public func left(_ stored: [String: String?]) -> [String] { kind == .values ? values.map(\.column).filter { same(stored[$0] ?? nil, row[$0] ?? nil) } : [] }
     /// The way back. `stored` is the row as it is now. Nil when there is none, or nothing to take back.
     public func reverse(stored: [String: String?]) -> RowChange? {
         switch kind {

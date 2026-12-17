@@ -258,8 +258,8 @@ final class Postgres: @unchecked Sendable {
     /// A change of our own that has to hit exactly one row. `check` gets what stands there now, and that has to be what is expected. With `hold`, it can't change any more from then on.
     /// `again`: at the end of a deletion, it tells what the row was like when it went. `look` only asks whether the row is there. `isNamedElse`: others name the row by a value that is changed.
     struct Edit: Equatable, Sendable { var sql: String, check: String? = nil, hold = "", expected: [String?] = [], again = "", look: String? = nil, table: UInt32 = 0, isDeletion = false, isNamedElse = false }
-    /// Rows that nobody has chosen, and that are deleted or changed because others are: by a link between the tables, or by a trigger. `isEmptied`: all of them. Without a table, nobody knows, because the server doesn't count.
-    struct Along: Equatable, Sendable { var table: String, gone = 0, changed = 0, isEmptied = false; static let unknown = Along(table: "") }
+    /// Rows that nobody has chosen, and that are deleted or changed because others are: by a link between the tables, or by a trigger. `isEmptied`: all of them. `isAtMost`: some can have been changed more than once. Without a table, nobody knows, because the server doesn't count.
+    struct Along: Equatable, Sendable { var table: String, gone = 0, changed = 0, isEmptied = false, isAtMost = false; static let unknown = Along(table: "") }
 
     /// Makes all of them, or none. `patience`: how long it waits for a row that someone else is changing.
     /// `along`: what someone knows will go along. When it is more than that, nothing is done. `final`: asks for a row once more when everything is done, because a trigger can have gone on changing it.
@@ -373,37 +373,37 @@ final class Postgres: @unchecked Sendable {
 
     /// Whether the server counts at all. Whoever may switch that on does so for as long as this takes. And the newest of all tables, so that those can be told that a trigger makes.
     private static let counting = ["select case when current_setting('track_counts') = 'off' and exists(select from pg_roles where rolname = current_user and rolsuper) then set_config('track_counts', 'on', true) else current_setting('track_counts') end, (select max(oid)::bigint from pg_class)"]
-    /// How many rows of each table have been deleted and changed in this transaction so far, whatever did it. With it: the table it is a part of, all those in between, whether links in it are emptied with the row they lead to, whether they follow it, and whether the table has been emptied as a whole, which isn't counted.
+    /// How many rows of each table have been deleted and changed in this transaction so far, whatever did it. With it: the table it is a part of, all those in between, how many links in it are emptied with the row they lead to, and how many follow it. Emptying a table as a whole isn't counted, but then it is empty, or it has another file than before, because that is how the server does it.
     private static let tally = """
     with recursive locked(id) as (select relation from pg_locks where locktype = 'relation' and pid = pg_backend_pid() and mode = 'AccessExclusiveLock' and granted),
-    touched(id, gone, changed, is_empty) as (
-      select c.oid, pg_stat_get_xact_tuples_deleted(c.oid), pg_stat_get_xact_tuples_updated(c.oid), c.oid in (select id from locked) and pg_relation_size(c.oid) = 0 from pg_class c
+    touched(id, gone, changed, is_empty, file, is_new) as (
+      select c.oid, pg_stat_get_xact_tuples_deleted(c.oid), pg_stat_get_xact_tuples_updated(c.oid), c.oid in (select id from locked) and pg_relation_size(c.oid) = 0, pg_relation_filenode(c.oid), c.oid in (select id from locked) and age(c.xmin) <= 0 from pg_class c
       where c.relkind = 'r' and c.oid >= 16384 and c.relpersistence <> 't' and (pg_stat_get_xact_tuples_deleted(c.oid) + pg_stat_get_xact_tuples_updated(c.oid) > 0 or c.oid in (select id from locked))),
     up(id, top, step) as (select id, id, 0 from touched union all select u.id, i.inhparent, u.step + 1 from up u join pg_inherits i on i.inhrelid = u.top)
     select t.id::bigint, (array_agg(u.top::regclass::text order by u.step desc))[1], array_to_string(array_agg(u.top::bigint), ' '), t.gone, t.changed,
-      exists(select from pg_constraint k where k.conrelid = t.id and k.contype = 'f' and k.confdeltype in ('n', 'd')), exists(select from pg_constraint k where k.conrelid = t.id and k.contype = 'f' and k.confupdtype in ('c', 'n', 'd')), t.is_empty
-    from touched t join up u on u.id = t.id group by t.id, t.gone, t.changed, t.is_empty
+      (select count(*) from pg_constraint k where k.conrelid = t.id and k.contype = 'f' and k.confdeltype in ('n', 'd')), (select count(*) from pg_constraint k where k.conrelid = t.id and k.contype = 'f' and k.confupdtype in ('c', 'n', 'd')), t.is_empty, t.file::bigint, t.is_new
+    from touched t join up u on u.id = t.id group by t.id, t.gone, t.changed, t.is_empty, t.file, t.is_new
     """
-    private struct Tally { var id: UInt32, name: String, line: Set<UInt32>, gone: Int, changed: Int, empties: Bool, follows: Bool, isEmpty: Bool }
+    private struct Tally { var id: UInt32, name: String, line: Set<UInt32>, gone: Int, changed: Int, empties: Int, follows: Int, isEmpty: Bool, file: String?, isNew: Bool }
     private static func tallies(_ a: Answer?) -> [Tally] {
-        (a?.rows ?? []).map { r in Tally(id: UInt32(r[0] ?? "") ?? 0, name: r[1] ?? "", line: Set((r[2] ?? "").split(separator: " ").compactMap { UInt32($0) }), gone: Int(r[3] ?? "") ?? 0, changed: Int(r[4] ?? "") ?? 0, empties: r[5] == "t", follows: r[6] == "t", isEmpty: r[7] == "t") }
+        (a?.rows ?? []).map { r in Tally(id: UInt32(r[0] ?? "") ?? 0, name: r[1] ?? "", line: Set((r[2] ?? "").split(separator: " ").compactMap { UInt32($0) }), gone: Int(r[3] ?? "") ?? 0, changed: Int(r[4] ?? "") ?? 0, empties: Int(r[5] ?? "") ?? 0, follows: Int(r[6] ?? "") ?? 0, isEmpty: r[7] == "t", file: r[8], isNew: r[9] == "t") }
     }
     /// What has happened in between, without what was asked for. The most comes first.
     private static func along(_ before: Answer?, _ now: Answer?, _ asked: [Edit], newest: UInt32, isCounted: Bool) -> [Along] {
-        struct Sum { var gone = 0, changed = 0, isMeant = false, isEmptied = false, deletions = 0, changes = 0 }
+        struct Sum { var gone = 0, changed = 0, links = 0, isEmptied = false, deletions = 0, changes = 0 }
         let old = Dictionary(tallies(before).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }), new = tallies(now), isNamedElse = asked.contains(where: \.isNamedElse), goes = new.contains { $0.gone > old[$0.id]?.gone ?? 0 }
         var all: [String: Sum] = [:]
         for n in new {
             let o = old[n.id]; var s = all[n.name] ?? Sum(); s.gone += n.gone - (o?.gone ?? 0); s.changed += n.changed - (o?.changed ?? 0)
             // Triggers change this and that, such as the time of the last change. It is worth asking about where a link is lost, or follows.
-            s.isMeant = s.isMeant || n.empties && goes || n.follows && isNamedElse; s.isEmptied = s.isEmptied || n.isEmpty && o?.isEmpty != true && n.id <= newest; all[n.name] = s
+            s.links = max(s.links, (goes ? n.empties : 0) + (isNamedElse ? n.follows : 0)); s.isEmptied = s.isEmptied || n.id <= newest && (n.isEmpty && o?.isEmpty != true || o.map { $0.file != n.file } ?? n.isNew); all[n.name] = s
         }
         for e in asked where e.isDeletion || e.check != nil { if let name = new.first(where: { $0.line.contains(e.table) })?.name { if e.isDeletion { all[name]!.deletions += 1 } else { all[name]!.changes += 1 } } }
         var sums: [Along] = []
         for (name, s) in all {
             // A row that moves to another part of its table is counted as deleted there.
-            let moved = max(0, s.changes - s.changed), gone = max(0, s.gone - s.deletions - moved), changed = s.isMeant ? max(0, s.changed - s.changes + moved) : 0
-            if gone > 0 || changed > 0 || s.isEmptied { sums.append(Along(table: name, gone: gone, changed: changed, isEmptied: s.isEmptied)) }
+            let moved = max(0, s.changes - s.changed), gone = max(0, s.gone - s.deletions - moved), changed = s.links > 0 ? max(0, s.changed - s.changes + moved) : 0
+            if gone > 0 || changed > 0 || s.isEmptied { sums.append(Along(table: name, gone: gone, changed: changed, isEmptied: s.isEmptied, isAtMost: changed > 1 && s.links > 1)) }
         }
         func weight(_ a: Along) -> (Int, Int, Int) { (a.isEmptied ? 1 : 0, a.gone, a.changed) }
         sums.sort { a, b in let x = weight(a), y = weight(b); return x == y ? a.table < b.table : x > y }

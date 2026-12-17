@@ -452,6 +452,51 @@ extension Windows.BrowserTests {
         let name = own("create table one (id int primary key); insert into one values (1), (2); create function wipe() returns trigger language plpgsql as $$ begin truncate plain; return null; end $$; create trigger wipe after delete on one for each row execute function wipe()"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "one"); b.deleteRows(0...0); b.save(); await settled(r, b)
         #expect(count(name) == "30" && count(name, "one") == "2" && b.problem?.text == "Deleting this row also empties plain.", "\(count(name)) of 30 rows are left, \(said(b))"); b.save(); await settled(r, b); #expect(count(name) == "0" && count(name, "one") == "1" && b.remark?.text == "1 row deleted, and plain emptied", "\(said(b))")
     }
+    /// A table that is worked out anew each time, as a summary often is. There are rows in it again, but what someone had put in there by hand is gone.
+    @Test func aTableThatIsFilledAnewWasEmptiedToo() async {
+        let name = own("create table one (id int primary key, word text); insert into one values (1, 'a'), (2, 'b'), (3, 'c'); create function refill() returns trigger language plpgsql as $$ begin truncate plain; insert into plain values (1, 'x'); return null; end $$; create trigger refill after delete or update on one for each statement execute function refill()"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
+        await go(r, b, "one"); b.deleteRows(at(b, "1")...at(b, "1")); b.save(); await settled(r, b); #expect(count(name) == "30" && count(name, "one") == "3" && b.problem?.text == "Deleting this row also empties plain.", "\(count(name)) of 30 rows are left, \(said(b))")
+        b.save(); await settled(r, b); #expect(count(name) == "1" && count(name, "one") == "2" && b.remark?.text == "1 row deleted, and plain emptied", "\(said(b))")
+        // In someone's own transaction, where it has been emptied before.
+        await run(r, b, "begin"); await go(r, b, "one")
+        for id in ["2", "3"] { change(b, at(b, id), "word", "new"); b.save(); await settled(r, b); #expect(b.problem?.text == "Changing this row also empties plain.", "\(id): \(said(b))"); b.save(); await settled(r, b); #expect(b.remark?.text == "1 row changed, and plain emptied" && b.unsaved == 0, "\(id): \(said(b))") }
+        await run(r, b, "commit"); #expect(sql(name, "select string_agg(word, ',' order by id) from one") == "new,new")
+    }
+    /// A trigger keeps what was there. Then nothing has changed, and nobody says so.
+    @Test func whatTheDatabaseLeavesAsItWasIsSaid() async {
+        let name = own("create function keeps() returns trigger language plpgsql as $$ begin new.email := old.email; if new.age > 100 then new.age := old.age; end if; return new; end $$; create trigger k before update on users for each row execute function keeps()"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
+        await go(r, b, "users"); let id = rowID(b), old = person(name, id, "email"); change(b, 0, "email", "new@example.com"); b.save(); await settled(r, b)
+        #expect(person(name, id, "email") == old && b.unsaved == 0 && b.remark?.text == "The database left email as it was." && b.remark?.button == nil, "\(said(b))")
+        change(b, 0, "email", "new@example.com"); change(b, 0, "name", "Anna"); change(b, 1, "age", "33"); change(b, 2, "age", "101"); b.save(); await settled(r, b); #expect(person(name, id) == "Anna" && b.unsaved == 0 && b.remark?.text == "2 rows changed. The database left email and age as they were in 2 rows.", "\(said(b))")
+        b.act(); await settled(r, b); #expect(person(name, id) != "Anna", "\(said(b))")
+    }
+    /// Each link that is lost counts by itself, and the server doesn't say how many rows that were.
+    @Test func severalLinksFromOneTableAreCountedWithCare() async {
+        let name = own("create table person (id int primary key, name text); insert into person values (1, 'a'), (2, 'b'), (3, 'c'); create table task (id int primary key, made_by int references person on delete set null, done_by int references person on delete set null); insert into task values (1, 1, 1), (2, 1, 2), (3, 2, 3)"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
+        await go(r, b, "person"); b.deleteRows(at(b, "1")...at(b, "1")); b.save(); await settled(r, b); #expect(b.problem?.text == "Deleting this row also changes up to 3 rows in task.", "\(said(b))")
+        b.save(); await settled(r, b); #expect(b.remark?.text == "1 row deleted, and up to 3 rows in task changed" && sql(name, "select count(*) from task where made_by is null") == "2", "\(said(b))")
+        // One change is one row, however many links there are.
+        b.deleteRows(at(b, "3")...at(b, "3")); b.save(); await settled(r, b); #expect(b.problem?.text == "Deleting this row also changes 1 row in task.", "\(said(b))")
+    }
+    // MARK: In the right order
+
+    private static let files = "create table folder (id int primary key, name text); create table file (id int primary key, folder_id int references folder, name text); insert into folder values (1, 'a'), (2, 'b'); insert into file values (1, 1, 'x')"
+
+    /// A row gets a new folder, and that one is only made after it.
+    @Test func aNewRowComesBeforeWhoNamesIt() async {
+        let name = own(Self.files), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "file"); change(b, 0, "folder_id", "3"); await go(r, b, "folder"); b.duplicateRow(0)
+        b.sql = b.sql.replacingOccurrences(of: "insert into folder (name) values (", with: "insert into folder (id, name) values (3, "); b.save(); await settled(r, b); #expect(sql(name, "select folder_id from file") == "3" && b.unsaved == 0, "\(said(b)), in the line: \(b.sql)")
+    }
+    /// The same when only these two of three are to be saved, and stand in the line the other way round.
+    @Test func aPartInTheLineIsSavedInTheRightOrder() async {
+        let name = own(Self.files), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "file"); change(b, 0, "folder_id", "3"); await go(r, b, "folder"); change(b, at(b, "2"), "name", "later"); b.duplicateRow(at(b, "1"))
+        b.sql = "update file set folder_id = 3 where id = 1;\ninsert into folder (id, name) values (3, 'a')"; b.save(); await settled(r, b); #expect(sql(name, "select folder_id from file") == "3" && b.waiting.map(\.sql) == ["update folder set name = 'later' where id = 2"], "\(b.waiting.map(\.sql)), \(said(b)), in the line: \(b.sql)")
+    }
+    @Test func whoNamesARowGoesBeforeItsKeyChanges() async {
+        let name = own(Self.files), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "folder"); change(b, at(b, "1"), "id", "9"); await go(r, b, "file"); b.deleteRows(0...0); b.save(); await settled(r, b)
+        #expect(sql(name, "select string_agg(id::text, ',' order by id) from folder") == "2,9" && count(name, "file") == "0" && b.unsaved == 0, "\(said(b)), in the line: \(b.sql)")
+    }
+
     /// Every word the server knows, as the name of a column.
     @Test func everyWordCanBeAColumn() async {
         let name = own("do $$ begin execute (select 'create table words (id int primary key, ' || string_agg(quote_ident(word) || ' text', ', ' order by word) || ')' from pg_get_keywords() where word <> 'id'); end $$; insert into words (id) values (1), (2); create table \"select\" (\"from\" int primary key, \"order\" text, \"Group By\" text, \"a\"\"b\" text); insert into \"select\" values (1, 'a', 'b', 'c')"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }

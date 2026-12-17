@@ -902,13 +902,13 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                 }
             }
             changes += 1
-            let stored = zip(all, answers).map { c, a in c.row.merging(a.first) { $1 } }, ways = isBack ? [] : zip(all, stored).compactMap { $0.reverse(stored: $1) }, isSaid = !isBack && isAboutChanges && sql == job.line
+            let stored = zip(all, answers).map { c, a in c.row.merging(a.first) { $1 } }, done = zip(all, stored).filter { $0.kind != .values || $0.left($1).count < $0.count }, ways = isBack ? [] : done.compactMap { $0.reverse(stored: $1) }, isSaid = !isBack && isAboutChanges && sql == job.line
             saved(all, stored); follow(all, stored)
             for j in jobs where j !== job { j.wish = Waiting.left(of: j.wish, after: all, stored) }
-            remark = all.isEmpty ? Remark(text: "It is like that already.") : Remark(text: Self.words(all) + Self.words(answers.last?.along ?? [], with: all), button: ways.count == all.count && !isBack ? "Put Back" : nil, action: .putBack(ways.reversed()))
+            remark = all.isEmpty ? Remark(text: "It is like that already.") : Remark(text: Self.words(all, stored, done.map(\.0), answers.last?.along ?? []), button: !ways.isEmpty && ways.count == done.count ? "Put Back" : nil, action: .putBack(ways.reversed()))
             let here = tables; keepsCursor = isPutRight; showLine(aboutChanges: isPutRight || isAboutChanges && waiting.contains { here.contains($0.table.id) }, isForced: isSaid || isPutRight)
             if isCurrent(job), !isDraft { onShow(job.start) }
-            if let why = await refresh([], job) { remark?.text += ". The rows here couldn’t be loaded again: \(why)" }
+            if let why = await refresh([], job) { remark?.text += "\(remark?.text.hasSuffix(".") == true ? "" : ".") The rows here couldn’t be loaded again: \(why)" }
         }
     }
 
@@ -979,8 +979,9 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     private static func rows(_ along: [Postgres.Along], _ how: KeyPath<Postgres.Along, Int>) -> String? {
         let all = along.filter { $0[keyPath: how] > 0 }, named = all.count > 3 ? Array(all.prefix(2)) : all, rest = all.dropFirst(named.count)
         guard !all.isEmpty else { return nil }
-        let parts = named.map { (n: $0[keyPath: how], place: $0.table) } + (rest.isEmpty ? [] : [(n: rest.reduce(0) { $0 + $1[keyPath: how] }, place: "\(rest.count) other tables")])
-        return parts.enumerated().map { i, p in "\(longCount(p.n))\(i > 0 ? "" : p.n == 1 ? " row" : " rows") in \(p.place)" }.formatted(.list(type: .and))
+        let isAtMost = { (a: Postgres.Along) in how == \.changed && a.isAtMost }
+        let parts = named.map { (n: $0[keyPath: how], place: $0.table, isAtMost: isAtMost($0)) } + (rest.isEmpty ? [] : [(n: rest.reduce(0) { $0 + $1[keyPath: how] }, place: "\(rest.count) other tables", isAtMost: rest.contains(where: isAtMost))])
+        return parts.enumerated().map { i, p in "\(p.isAtMost ? "up to " : "")\(longCount(p.n))\(i > 0 ? "" : p.n == 1 ? " row" : " rows") in \(p.place)" }.formatted(.list(type: .and))
     }
     /// What goes along with these, before anything of it is done.
     private func words(asking along: [Postgres.Along], _ all: [RowChange], _ isBack: Bool, _ at: ([RowChange]) -> String) -> String {
@@ -992,7 +993,13 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         let parts = [empty.isEmpty ? nil : "empties " + empty.formatted(.list(type: .and)), Self.rows(known, \.gone).map { "deletes " + $0 }, Self.rows(known, \.changed).map { "changes " + $0 }].compactMap(\.self)
         return what.prefix(1).uppercased() + what.dropFirst() + " also \(parts.formatted(.list(type: .and)))." + (known.count < along.count ? " There can be more, because the database doesn’t keep count." : "")
     }
-    /// The same, after it is done.
+    /// What has come of these. `done`: those that have made a difference. The database can have left something as it was.
+    private static func words(_ all: [RowChange], _ stored: [[String: String?]], _ done: [RowChange], _ along: [Postgres.Along]) -> String {
+        let left = zip(all, stored).map { $0.left($1) }.filter { !$0.isEmpty }, names = left.joined().reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let first = done.isEmpty && along.isEmpty ? "" : words(done.isEmpty ? all : done) + words(along, with: all); guard !names.isEmpty else { return first }
+        return (first.isEmpty ? "" : first + ". ") + "The database left \(names.count > 3 ? "\(names.count) values" : names.formatted(.list(type: .and))) as \(names.count == 1 ? "it was" : "they were")\(done.isEmpty || all.count == 1 ? "" : left.count == 1 ? " in 1 row" : " in \(longCount(left.count)) rows")."
+    }
+    /// What has gone along, after it is done.
     private static func words(_ along: [Postgres.Along], with all: [RowChange]) -> String {
         let gone = rows(along, \.gone), changed = rows(along, \.changed), n = all.count { $0.kind == .gone }, empty = along.filter(\.isEmptied).map(\.table)
         let parts = [gone.map { $0 + (n == 0 ? " deleted" : n == 1 ? " with it" : " with them") }, changed.map { $0 + " changed" }, empty.isEmpty ? nil : empty.formatted(.list(type: .and)) + " emptied"].compactMap(\.self)
