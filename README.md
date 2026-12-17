@@ -1,6 +1,6 @@
 # Linger
 
-A terminal for macOS where nothing you start gets lost, and where the Claude chat that needs you is always at the top of
+A terminal for macOS where nothing you start gets lost, and where the chat that needs you is always at the top of
 the terminal you are in. Made for one person's own use. Why it is the way it is: [docs/design.md](docs/design.md).
 
 ## Getting it
@@ -93,7 +93,7 @@ so is everything a database answers.
 ## Where things are
 
 - `Sources/LingerCore`: everything that can be tested without a screen. What a terminal is doing (`Activity`, `Shell`,
-  `ClaudeScreen`), who needs you (`Attention`), names and the saved list (`Terminal`, `Workspace`), suggestions
+  what a chat is asking), who needs you (`Attention`), names and the saved list (`Terminal`, `Workspace`), suggestions
   (`Suggest`, `CommandLog`, `CommandGuide`), machines (`Machines`, `MachineScript`), databases (`Databases`, `Catalog`,
   `Look` for what is shown as SQL, `SQLText`, `SQLSuggest`, `Values`), chats, kept output, themes.
 - `Sources/Linger`: the app. `Model` joins it all up, `TerminalController` runs one terminal, `MainWindow` holds the

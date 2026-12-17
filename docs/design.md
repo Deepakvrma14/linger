@@ -4,9 +4,9 @@ Approved by its user in chat on 17 December 2026 ("just start working on that te
 
 ## Why
 
-One person keeps about 14 terminals open on a MacBook. Half run Claude Code, some are SSH sessions to a fleet of 23 machines, the rest run dev servers and git. Three things hurt:
+One person keeps about 14 terminals open on a MacBook. Half run AI chats that write code, some are SSH sessions to a fleet of 23 machines, the rest run dev servers and git. Three things hurt:
 
-1. They can't tell which terminal is which, or which Claude chat is waiting for an answer.
+1. They can't tell which terminal is which, or which chat is waiting for an answer.
 2. When the Mac goes offline, SSH drops and the work on the machine stops.
 3. The alternatives were tried and disliked: Warp for clutter and AI features, Ghostty for lag and for "many things I didn't even understand".
 
@@ -20,7 +20,7 @@ One person keeps about 14 terminals open on a MacBook. Half run Claude Code, som
 - A quick terminal one shortcut or click away that vanishes unless you keep it.
 - SSH in one click, ranked by what is really used. Typing `ssh name` works as always, but the session no longer dies.
 - Autocomplete for everyday commands, local and on machines.
-- Past Claude chats and Postgres databases one click away.
+- Past chats and Postgres databases one click away.
 - At least as quick as Apple's Terminal. Easy on the eyes for long hours.
 
 **Not goals:** AI features, accounts, sync, plug-ins, Windows or Linux apps, publishing.
@@ -32,8 +32,8 @@ One person keeps about 14 terminals open on a MacBook. Half run Claude Code, som
 | | Trade-off |
 |---|---|
 | Wrap Apple's Terminal or tmux | Quick to make, but no control over the top line, names or answers |
-| Own app on Ghostty's library | Very capable. Here: 40 ms typing delay, 95 MB, no event for Claude's status messages |
-| **Own app on SwiftTerm (chosen)** | 35 ms, 43 MB, faster on Claude's output, understands Claude's status messages, plain Swift, bundled so it builds offline. Program output reaches the screen in 18 ms; Apple's Terminal needs 52 ms |
+| Own app on Ghostty's library | Very capable. Here: 40 ms typing delay, 95 MB, no event for the status messages of a chat |
+| **Own app on SwiftTerm (chosen)** | 35 ms, 43 MB, faster on the output of a chat, understands its status messages, plain Swift, bundled so it builds offline. Program output reaches the screen in 18 ms; Apple's Terminal needs 52 ms |
 
 Keeping sessions alive: tmux replays its own drawing and eats features; a home-made keeper is risky. **`zmx`** (MIT, one static file) passes everything through and replays the full history when reopened. Measured: back in about 10 ms here, 0.5 s over SSH.
 
@@ -49,7 +49,7 @@ Keeping sessions alive: tmux replays its own drawing and eats features; a home-m
 
 **Shell hooks** (own files, loaded through `ZDOTDIR` for zsh and an rc file for bash) report the folder, when a command starts and ends, and where the typed text begins. The person's dotfiles are read as usual and never changed. A one-time token in the messages stops printed files from faking them. `sudo -s` gets the same hooks, because that is where most work on the machines happens.
 
-**What a terminal is doing**, first source that knows: Claude's own status messages (OSC 7501); reading the visible dialog on screen; the shell hooks; the running process.
+**What a terminal is doing**, first source that knows: a chat's own status messages (OSC 7501); reading the visible dialog on screen; the shell hooks; the running process.
 
 **A prompt after a resize.** bash paints its prompt again from the row where it believes the prompt starts, and it is often wrong when the prompt was wider than the terminal. Elsewhere that leaves pieces of old prompts behind, or paints over the output above. The engine knows the right row from the prompt's own mark and paints there.
 
@@ -80,7 +80,7 @@ Keeping sessions alive: tmux replays its own drawing and eats features; a home-m
 
 **Amber means one thing in the whole app: someone is waiting for you.** Everything else stays calm. That is the one bold element.
 
-**Sidebar.** Grouped by place, steady order (drag to change), always two lines per row. Line 1 is the name: your own name, else Claude's topic, else the folder. It doesn't change with what runs, so eyes can learn it; two in one place never share a name ("shop", "shop 2"). Line 2 is a short sentence: "npx vite, 12m", "shop: editing auth.ts", "asks: Deploy now?", "git pull, 5m ago". Marks differ in shape and colour. Below, the machines you use most.
+**Sidebar.** Grouped by place, steady order (drag to change), always two lines per row. Line 1 is the name: your own name, else the chat's topic, else the folder. It doesn't change with what runs, so eyes can learn it; two in one place never share a name ("shop", "shop 2"). Line 2 is a short sentence: "npx vite, 12m", "shop: editing auth.ts", "asks: Deploy now?", "git pull, 5m ago". Marks differ in shape and colour. Below, the machines you use most.
 
 **Keys:** ⌘T new here, ⌘N new at home, ⌘K go anywhere, ⌘J next that needs you (then back), ⌘1–9, ⌘D side by side, ⌘W close, ⌘⇧T reopen, ⌘F find, ⌘⇧F find everywhere, ⌘L line up a message, ⌘E overview, ⌃⌥Space quick terminal. All are in the menus.
 
@@ -88,7 +88,7 @@ Keeping sessions alive: tmux replays its own drawing and eats features; a home-m
 
 **Production** is red everywhere: databases called prod, and machines whose name says so.
 
-**Messages.** Whom a message is for is settled with its first letter. Words begun for Claude never go to a shell: should Claude close in between, they wait for the next chat, and the composer says so. A half-written message is kept with its terminal, also when the app ends.
+**Messages.** Whom a message is for is settled with its first letter. Words begun for a chat never go to a shell: should it close in between, they wait for the next chat, and the composer says so. A half-written message is kept with its terminal, also when the app ends.
 
 **Closing.** Window or quit: everything keeps running, and the menu says so. The one thing that would end is an ordinary login on a machine without the helper, so quitting asks about that. A single terminal: closes at once at an empty prompt, asks when something is running. ⌘⇧T opens it again in its place and folder, with its name, its chat, the messages that were lined up and the one that was being written. ⌘W closes what is in front: the marked one in the overview, or whatever else lies over the terminals. What it had printed is in ⌘⇧F.
 
@@ -100,7 +100,7 @@ Keeping sessions alive: tmux replays its own drawing and eats features; a home-m
 
 **Suggestions.** Grey text after the cursor plus a small list. Tab or → takes the grey text, ↓ enters the list, ↑ stays shell history, Esc hides it. Sources: what was run before (this folder first), machines, branches, folders and files, npm scripts, services, flags of everyday commands, typing slips (`--reusme`). Lines that look like they hold a secret are never stored or suggested.
 
-**Chats.** Every past Claude conversation, here and on machines, searchable, one click resumes it in its folder. If it is already open, you go there instead.
+**Chats.** Every past conversation, here and on machines, searchable, one click resumes it in its folder. If it is already open, you go there instead.
 
 **Databases.** Click one and its tables are listed, click a table and its rows are there. Everything is made for looking first:
 
@@ -114,9 +114,9 @@ One file, `~/.config/linger/databases.conf`, has a block for each. Nobody has to
 
 Linger talks to the server through Postgres' own library, the one that comes with `psql`. One connection for what you see and one for counting and suggestions, both closed after ten quiet minutes. Kept are the last table, what was used recently and the statements you ran, without those that hold a password. What a database answers is never stored.
 
-**Copying.** Claude takes the mouse in its full-screen view and copies what you drag over. On a machine it can't reach this Mac's clipboard and asks the terminal to do it (OSC 52). Apple's Terminal ignores that; here it works, and the top line says "Copied".
+**Copying.** A chat takes the mouse in its full-screen view and copies what you drag over. On a machine it can't reach this Mac's clipboard and asks the terminal to do it (OSC 52). Apple's Terminal ignores that; here it works, and the top line says "Copied".
 
-**Also:** lined-up messages sent when Claude is done or the machine is back; `localhost` links on a machine opened here through a tunnel; files and screenshots dropped on a machine terminal are uploaded and their path pasted; search through everything seen in the last 30 days (stored only here, readable only by you, can be switched off).
+**Also:** lined-up messages sent when the chat is done or the machine is back; `localhost` links on a machine opened here through a tunnel; files and screenshots dropped on a machine terminal are uploaded and their path pasted; search through everything seen in the last 30 days (stored only here, readable only by you, can be switched off).
 
 ## Looks
 

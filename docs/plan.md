@@ -13,7 +13,7 @@
 ## Global constraints
 
 - macOS 14+, arm64 and x86_64, offline build, ad-hoc signing. Bundle id `local.linger`.
-- Never write to `~/.ssh/config`, `~/.zshrc`, `~/.claude/settings.json` or any other file of theirs. Own places: `~/.linger` (sessions, sockets, hooks, helper), `~/Library/Application Support/Linger`, `~/.config/linger/databases.conf`. All private to the user (0700 / 0600).
+- Never write to `~/.ssh/config`, `~/.zshrc` or any other file of theirs, such as the settings of other programs. Own places: `~/.linger` (sessions, sockets, hooks, helper), `~/Library/Application Support/Linger`, `~/.config/linger/databases.conf`. All private to the user (0700 / 0600).
 - `LINGER_HOME=<folder>` moves all of these for tests; `LINGER_CONTROL=<socket>` opens the test-only control socket.
 - Nothing is installed on a machine without a yes in the app. No network use beyond the person's own SSH and database connections.
 - Text from programs is cleaned with `plain(_:)` before it is shown outside the terminal grid.
@@ -53,12 +53,12 @@
 - [x] Open, name, switch, close, reopen, quit and relaunch with everything back (end-to-end test)
 - [x] Looked at in Dusk and Day
 
-### 5. Claude: status, questions, answers
-`ClaudeScreen.swift`, `Activity.swift`, `Attention.swift`; top line, notifications, menu bar, Dock
+### 5. Chats: status, questions, answers
+What a chat shows on screen, `Activity.swift`, `Attention.swift`; top line, notifications, menu bar, Dock
 - [x] Reader tested on recorded screens: idle, working, question, permission, trust, several questions, plan
 - [x] `Attention` queue: order, what is visible, dismissal, finished lines that expire
 - [x] `answer(_:)` re-reads the screen and refuses when it changed
-- [x] End-to-end with a replayed recording, then with real Claude
+- [x] End-to-end with a replayed recording, then with a real chat
 
 ### 6. Machines
 `SSHConfig.swift`, `SSHCommand.swift`, `Reconnect.swift`, `Bootstrap.swift`, `HelperInstaller`
