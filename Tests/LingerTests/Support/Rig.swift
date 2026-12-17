@@ -5,6 +5,9 @@ import Testing
 import Vision
 @testable import Linger
 
+/// All text fields of an app share one editor, so only one window at a time can be typed into. The tests with windows take turns.
+@Suite(.serialized) enum Windows {}
+
 /// The whole app without showing anything: a window that never comes on screen, real shells in the real keeper, and stand-ins for Claude and for a machine.
 @MainActor final class Rig {
     let home: TestHome, model: Model, main: MainWindowController, keeper: Keeper
