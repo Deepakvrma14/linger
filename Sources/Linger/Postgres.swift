@@ -132,6 +132,8 @@ final class Postgres: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
     /// Only used on the queue.
     private var notes: [String] = []
+    /// What the server calls the letters that come and go.
+    private var letters: String?
     private let cancelling = NSLock()
 
     init(_ library: PostgresLibrary) { self.library = library }
@@ -149,11 +151,17 @@ final class Postgres: @unchecked Sendable {
         let number = Self.numbers.withLock { $0 += 1; return $0 }
         let r: Result<T, Problem> = await withCheckedContinuation { done in
             queue.async { [self] in
-                state.withLockUnchecked { $0.work = number; $0.isInside = $0.transaction != .none }; let r = body(); state.withLockUnchecked { $0.work = 0 }
+                state.withLockUnchecked { $0.work = number; $0.isInside = $0.transaction != .none }; let r = body(); keepLetters(); state.withLockUnchecked { $0.work = 0 }
                 done.resume(returning: r)
             }
         }
         return try r.get()
+    }
+
+    /// What comes and goes is always in the same letters here. An old backup can have asked for others, and then every é would be something else.
+    private func keepLetters() {
+        guard let link = state.withLockUnchecked({ $0.isClosing ? nil : $0.link }), transaction != .failed, let now = library.parameter(link, "client_encoding").map({ String(cString: $0) }) else { return }
+        if let letters, now != letters { _ = tell("set client_encoding to 'UTF8'", isLast: true) } else { letters = now }
     }
 
     // MARK: Opening and closing
@@ -301,7 +309,8 @@ final class Postgres: @unchecked Sendable {
         func several(_ n: Int) -> Problem { Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
 
         // All rows are looked at first, and held. What is done to one of them can take another one along, or change it, and that isn't someone else's work.
-        let now = self.spelling, other = spelling.flatMap { $0 == now ? nil : $0 }, start = (isInside ? ["savepoint linger_run"] : ["begin", "set local lock_timeout = \(Int(patience * 1000))"]) + [other?.sql].compactMap(\.self), looked = all.indices.filter { all[$0].check != nil }
+        // What dates look like is said every time: it can have been set differently at the server, and this only hears of that with the next answer. Someone's own transaction stays as they know it.
+        let now = self.spelling, other = spelling.flatMap { isInside && $0 == now ? nil : $0 }, start = (isInside ? ["savepoint linger_run"] : ["begin", "set local lock_timeout = \(Int(patience * 1000))"]) + [other?.sql].compactMap(\.self), looked = all.indices.filter { all[$0].check != nil }
         func isHeld(_ e: Edit) -> Bool { !e.hold.isEmpty && (!e.isDeletion || holds) }
         let checks = looked.map { i -> String in let e = all[i]; return e.check! + (isHeld(e) ? " " + e.hold : "") }, first = tell(start + checks + Self.counting + [Self.tally])
         hasBegun = !first.done.isEmpty || first.problem?.wasSent == true

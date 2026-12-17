@@ -42,6 +42,11 @@ import os
         #expect(a.columns.map(\.name) == ["id", "name", "note", "is_active", "nothing", "odd", "empty"] && a.columns.map(\.type) == [20, 25, 25, 16, 25, 25, 25] && a.columns[0].number == 1 && a.columns[0].table != 0 && a.columns[4].table == 0)
         #expect(a.rows == [["1", "Ben Meyer", nil, "t", nil, "né 😀", ""], ["2", "Chitra Iyer", nil, "t", nil, "né 😀", ""]] && !a.hasMore && a.command == "SELECT 2" && a.seconds < 2, "\(a.rows)"); p.close()
     }
+    /// Someone can tell the server to send other letters, as old backups do. Here they are always the same ones.
+    @Test func lettersStayTheSame() async throws {
+        let p = try await connect(); defer { p.close() }
+        for set in ["set client_encoding to 'LATIN1'", "select set_config('client_encoding', 'SQL_ASCII', false)", "begin", "set names 'WIN1252'", "rollback", "begin; set client_encoding to 'LATIN1'; select 1/0"] { _ = try? await p.change(set); if p.transaction == .failed { _ = try await p.run("rollback") }; let a = try await p.run("select 'José 😀' as a, length('José')"); #expect(a.rows == [["José 😀", "4"]], "\(set): \(a.rows)") }
+    }
     @Test func stopsWhenThereIsEnough() async throws {
         let p = try await connect(), start = Date(), many = "select i, repeat('x', 100) from (select generate_series(1, 200000000) i) x", a = try await p.read(many, limit: 1000)
         #expect(a.rows.count == 1000 && a.hasMore && a.rows.last?[0] == "1000" && Date().timeIntervalSince(start) < 4, "\(Date().timeIntervalSince(start))")

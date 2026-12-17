@@ -32,6 +32,17 @@ enum LivePostgres {
     }
     static func psql(_ database: String, _ sql: String) -> String { Command.run(programs + "/psql", ["-X", "-A", "-t", "-h", folder, "-U", "me", "-d", database, "-c", sql], environment: ["PATH": "/usr/bin:/bin", "HOME": folder], seconds: 60).output.trimmingCharacters(in: .newlines) }
 
+    /// One more, for a test that changes the server itself.
+    struct Another {
+        let folder: String
+        @discardableResult func psql(_ sql: String) -> String { Command.run(programs + "/psql", ["-X", "-A", "-t", "-h", folder, "-U", "me", "-d", "postgres", "-c", sql], environment: ["PATH": "/usr/bin:/bin", "HOME": folder], seconds: 60).output.trimmingCharacters(in: .whitespacesAndNewlines) }
+        func end() { run("pg_ctl", ["-D", folder + "/data", "-m", "immediate", "stop"], folder); try? FileManager.default.removeItem(atPath: folder) }
+    }
+    static func another() -> Another {
+        let folder = LivePostgres.folder + "/more\(count.next())"; try! FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        run("initdb", ["-D", folder + "/data", "-A", "trust", "-U", "me", "--no-sync", "--no-locale", "-E", "UTF8"], folder); run("pg_ctl", ["-D", folder + "/data", "-l", folder + "/log", "-w", "-o", "-c listen_addresses='' -c unix_socket_directories=\(folder) -c fsync=off -c timezone=UTC", "start"], folder); return Another(folder: folder)
+    }
+
     private static let count = Counter()
     private final class Counter: @unchecked Sendable { private let lock = NSLock(); private var n = 0; func next() -> Int { lock.withLock { n += 1; return n } } }
     /// A shop that only this test has.
