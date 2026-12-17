@@ -61,6 +61,35 @@ private extension Waiting {
         w.takeBackAll(); if let new = RowChange(Self.groups, Self.groupFacts, row: ["name": "B"], kind: .new) { w.add(new) }; w.remove([Self.group(6, name: "B")]); #expect(w.words == "6.gone new", "\(w.words)")
         w.takeBackAll(); w.set([(Self.group(5, name: "A"), "name")], to: "B"); w.set([(Self.group(6, name: "B"), "name")], to: "A"); #expect(w.count == 2, "that works in no order")
     }
+    private static func newGroup(_ id: Int, in parent: Int? = nil) -> RowChange { RowChange(groups, groupFacts, row: parent.map { ["id": "\(id)", "parent": "\($0)"] } ?? ["id": "\(id)"], kind: .new)! }
+    private static func sorted(_ w: Waiting) -> [String] { w.all.map { c in let id = (c.row["id"] ?? nil) ?? "?"; return c.kind == .new ? "\(id).new" : c.kind == .gone ? "\(id).gone" : c.values.map { "\(id).\($0.column)=\($0.value ?? "null")" }.joined(separator: " ") } }
+
+    /// A row can only be named once it is there, whether it is a new one or only gets that name now.
+    @Test func whatIsNamedComesBeforeWhoNamesIt() {
+        var w = Waiting(); w.set([(Self.person(70, in: 1), "team")], to: "3"); w.add(Self.newGroup(3)); #expect(Self.sorted(w) == ["3.new", "70.team=3"]); w.takeBackLast(); #expect(Self.sorted(w) == ["70.team=3"])
+        w.takeBackAll(); for c in [Self.newGroup(5, in: 4), Self.newGroup(4, in: 6), Self.newGroup(6), Self.newGroup(7, in: 7)] { w.add(c) }; #expect(Self.sorted(w) == ["6.new", "4.new", "5.new", "7.new"], "\(Self.sorted(w)), and one can name itself")
+        w.takeBackAll(); w.set([(Self.person(70, in: 1), "team")], to: "9"); w.set([(Self.group(2), "id")], to: "9"); #expect(Self.sorted(w) == ["2.id=9", "70.team=9"], "\(Self.sorted(w))")
+        // From a row that goes to one that comes.
+        w.takeBackAll(); w.remove([Self.group(1)]); w.set([(Self.person(70, in: 1), "team")], to: "3"); w.add(Self.newGroup(3)); #expect(Self.sorted(w) == ["3.new", "70.team=3", "1.gone"], "\(Self.sorted(w))")
+        // The same key again, in another row.
+        w.takeBackAll(); w.set([(Self.person(70, in: 2), "team")], to: "3"); w.add(Self.newGroup(3)); w.remove([Self.group(3)]); #expect(Self.sorted(w).last == "70.team=3", "\(Self.sorted(w))")
+    }
+    /// Once a row is called something else, nobody can name it as before. Its links can also have followed by then, and then the rows with those aren't found any more.
+    @Test func whoeverNamesARowGoesBeforeItGetsAnotherKey() {
+        var w = Waiting(); w.set([(Self.group(1), "id")], to: "9"); w.remove([Self.person(70, in: 1)]); w.set([(Self.person(71, in: 1), "team")], to: "2"); w.set([(Self.person(72, in: 1), "team")], to: "9"); w.set([(Self.person(73, in: 1), "name")], to: "X"); w.remove([Self.person(74, in: 2)])
+        #expect(Self.sorted(w) == ["70.gone", "71.team=2", "73.name=X", "1.id=9", "72.team=9", "74.gone"], "\(Self.sorted(w))")
+        // Nothing to do with the key.
+        w.takeBackAll(); w.set([(Self.group(1), "name")], to: "N"); w.remove([Self.person(70, in: 1)]); #expect(Self.sorted(w) == ["1.name=N", "70.gone"])
+        w.takeBackAll(); w.set([(Self.group(1, in: 2), "id")], to: "8"); w.set([(Self.group(2, in: 1), "id")], to: "9"); #expect(w.count == 2, "there is no right order in a circle")
+    }
+    /// Only a part of what waits can be saved, too, in whatever order someone has written it.
+    @Test func aPartIsPutInOrderToo() {
+        var w = Waiting(); w.set([(Self.person(70, in: 1), "team")], to: "3"); w.add(Self.newGroup(3)); w.remove([Self.group(8)]); let some = Array(w.all.prefix(2)); #expect(Waiting.inOrder(some.reversed()).map(\.sql) == some.map(\.sql) && Waiting.inOrder([]).isEmpty)
+        w.takeBackAll(); w.set(1, "name", "A"); w.set(2, "name", "B"); #expect(Waiting.inOrder(w.all.reversed()).map(\.sql) == w.all.reversed().map(\.sql), "what doesn't matter stays as it was written")
+    }
+    @Test func namingOneRowAgainAndAgainIsQuick() {
+        let n = 20_000, start = Date(); var w = Waiting(); w.set((1...n).map { (Self.person($0, in: 1), "team") }, to: "3"); w.add(Self.newGroup(3)); w.set([(Self.group(1), "id")], to: "9"); #expect(w.count == n + 2 && w.all.first?.kind == .new && w.all.last?.table == Self.groups); #expect(Date().timeIntervalSince(start) < 5)
+    }
     /// The line shows it, wherever it stands in there.
     @Test func theLatestChangeIsTheOneSomeoneJustMade() {
         var w = Waiting(); func latest() -> String? { w.latest.map { (w.sql as NSString).substring(with: $0) } }

@@ -841,7 +841,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         if isRecalled, !isRun { return no("An earlier statement stands here, and not what waits.", "Press Return to run it, or Esc to go back to what waits.") }
         guard r.typed.isEmpty else { return no("This can’t be saved as it is written here.", "Press Return to run it, or Esc to go back to what waits.") }
         list.take(r.changes); let wish = list.still(r.changes)
-        guard wish.count == list.all.count, wish.reduce(0, { $0 + $1.count }) == list.count else { return wish }
+        guard wish.count == list.all.count, wish.reduce(0, { $0 + $1.count }) == list.count else { return Waiting.inOrder(wish) }
         // It says all of it, so it can stand there in order.
         showLine(aboutChanges: true, isForced: true); return list.all
     }

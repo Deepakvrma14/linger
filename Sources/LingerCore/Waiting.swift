@@ -56,28 +56,37 @@ public struct Waiting: Equatable, Sendable {
     private var places: [RowChange.ID: Int] { Dictionary(made.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a }) }
     private mutating func add(_ parts: [Part]) { if !parts.isEmpty { last += 1; steps.append(Step(number: last, parts: parts)) } }
 
-    /// Whoever names a row comes before that goes, and what can be there only once has to be free before someone else gets it.
-    private static func inOrder(_ made: [RowChange]) -> [RowChange] {
+    /// Only so far changed that all of it can be done one after another. Whoever names a row has to be done before that goes or gets another key, and comes after it when it only has that key then. What can be there only once has to be free before someone else gets it.
+    public static func inOrder(_ made: [RowChange]) -> [RowChange] {
         guard made.count > 1 else { return made }
         struct Place: Hashable { var table: UInt32, columns: [String], values: [Exact] }
         func place(_ table: UInt32, _ columns: [String], _ value: [String: String?], at names: [String]) -> Place? {
             let values = names.compactMap { value[$0] ?? nil }; return values.count == names.count ? Place(table: table, columns: columns, values: values.map { Exact($0) }) : nil
         }
-        func unique(_ c: RowChange) -> [[String]] { c.facts.indexes.filter { $0.isUnique && !$0.columns.isEmpty }.map(\.columns) }
-        // Which rows are named by others here: what is changed in those has to be done before they go along. And which values are taken by those that let go of them.
+        func unique(_ c: RowChange) -> [[String]] { let all = c.facts.indexes.filter { $0.isUnique && !$0.columns.isEmpty }.map(\.columns), key = c.facts.primaryKey; return key.isEmpty || all.contains(key) ? all : all + [key] }
+        func isSet(_ columns: [String], in c: RowChange) -> Bool { c.kind == .new || c.kind == .values && columns.contains { c[$0] != nil } }
+        func new(_ c: RowChange) -> [String: String?] { c.kind == .values ? c.row.merging(c.values.map { ($0.column, $0.value) }) { $1 } : c.row }
+        // Which rows are named by others here, and by which of their columns. And which values are taken by those that let go of them.
         var naming: [Place: [Int]] = [:], having: [Place: [Int]] = [:], named: [UInt32: Set<[String]>] = [:]
-        for (i, c) in made.enumerated() where c.kind != .new {
-            func leaves(_ columns: [String]) -> Bool { c.kind == .gone || columns.contains { c[$0] != nil } }
-            for l in c.facts.links { if let p = place(l.table, l.target, c.row, at: l.columns) { naming[p, default: []].append(i); named[l.table, default: []].insert(l.target) } }
-            for u in unique(c) where leaves(u) { if let p = place(c.table.id, u, c.row, at: u) { having[p, default: []].append(i) } }
+        for (i, c) in made.enumerated() {
+            for l in c.facts.links { named[l.table, default: []].insert(l.target); if c.kind != .new, let p = place(l.table, l.target, c.row, at: l.columns) { naming[p, default: []].append(i) } }
+            if c.kind != .new { for u in unique(c) where c.kind == .gone || isSet(u, in: c) { if let p = place(c.table.id, u, c.row, at: u) { having[p, default: []].append(i) } } }
         }
-        guard !naming.isEmpty || !having.isEmpty else { return made }
+        // Keys that are only there because of these.
+        var giving: [Place: [Int]] = [:]
+        for (i, c) in made.enumerated() { for key in named[c.table.id] ?? [] where isSet(key, in: c) { if let p = place(c.table.id, key, new(c), at: key) { giving[p, default: []].append(i) } } }
+        guard !naming.isEmpty || !having.isEmpty || !giving.isEmpty else { return made }
         func first(_ c: RowChange) -> [Int] {
-            var all: [Int] = []
-            if c.kind == .gone { for names in named[c.table.id] ?? [] { if let p = place(c.table.id, names, c.row, at: names) { all += naming[p] ?? [] } } } else {
-                let new = c.row.merging(c.values.map { ($0.column, $0.value) }) { $1 }
-                for u in unique(c) where c.kind == .new || u.contains(where: { c[$0] != nil }) { if let p = place(c.table.id, u, new, at: u) { all += having[p] ?? [] } }
+            var all: [Int] = []; let keys = (named[c.table.id] ?? []).filter { c.kind == .gone || c.kind == .values && isSet($0, in: c) }
+            for key in keys {
+                guard let p = place(c.table.id, key, c.row, at: key), let some = naming[p] else { continue }
+                let then = c.kind == .gone ? nil : place(c.table.id, key, new(c), at: key)
+                all += then == nil ? some : some.filter { i in let o = made[i]; return !o.facts.links.contains { $0.table == c.table.id && $0.target == key && isSet($0.columns, in: o) && place(c.table.id, key, new(o), at: $0.columns) == then } }
             }
+            guard c.kind != .gone else { return all }
+            let now = new(c)
+            for u in unique(c) where isSet(u, in: c) { if let p = place(c.table.id, u, now, at: u) { all += having[p] ?? [] } }
+            for l in c.facts.links where isSet(l.columns, in: c) { if let p = place(l.table, l.target, now, at: l.columns) { all += giving[p] ?? [] } }
             return all
         }
         // A chain of them can be long, so this doesn't call itself. In a circle, someone has to begin.
