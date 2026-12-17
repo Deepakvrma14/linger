@@ -64,6 +64,8 @@ public struct Relation: Identifiable, Hashable, Codable, Sendable {
 
     public var tableName: TableName { TableName(schema: schema, name: name) }
     public var sql: String { isVisible ? sqlName(name) : sqlName(schema) + "." + sqlName(name) }
+    /// It is written with its schema, so that it can't be taken for a table of the same name.
+    var exact: Relation { var r = self; r.isVisible = false; return r }
     public var isView: Bool { kind == .view || kind == .materialized }
 }
 
@@ -234,6 +236,12 @@ public struct TableFacts: Equatable, Sendable {
         }
     }
 
+    /// The same for a value that goes into this column. Without quotes, a whole number would be made of 40.5 without a word.
+    func stored(_ value: String?, for name: String) -> String {
+        guard let value, !value.isEmpty, ["smallint", "integer", "bigint"].contains(self[name]?.type), !value.dropFirst().allSatisfy(\.isNumber) else { return written(value, for: name) }
+        return sqlText(value)
+    }
+
     /// The condition that only this row fits. Nil when there is no way to tell.
     public func key(of row: [String: String?]) -> String? {
         let names = identity
@@ -245,7 +253,7 @@ public struct TableFacts: Equatable, Sendable {
     public func delete(_ row: [String: String?], in table: Relation) -> String? { key(of: row).map { "delete from \(table.sql) where \($0)" } }
     public func insert(_ row: [String: String?], in table: Relation, without: Set<String> = []) -> String {
         let names = columns.filter { row.keys.contains($0.name) && !$0.isGenerated && !without.contains($0.name) }.map(\.name)
-        return "insert into \(table.sql) (\(names.map(sqlName).joined(separator: ", "))) values (\(names.map { written(row[$0] ?? nil, for: $0) }.joined(separator: ", ")))"
+        return "insert into \(table.sql) (\(names.map(sqlName).joined(separator: ", "))) values (\(names.map { stored(row[$0] ?? nil, for: $0) }.joined(separator: ", ")))"
     }
 }
 

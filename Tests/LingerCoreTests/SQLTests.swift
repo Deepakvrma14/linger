@@ -36,14 +36,18 @@ private func one(_ text: String) -> SQLStatement { SQLText(text).statements[0] }
         for s in ["copy t from stdin", "copy t to '/tmp/x'", "copy (select stdout from t) to program 'sh'", "copy t (stdout) from '/tmp/x'"] { #expect(one(s).purpose == .changes, "\(s)") }
     }
     @Test func knowsWhatIsAboutATransaction() {
-        for s in ["begin", "start transaction", "commit", "end", "abort", "rollback", "rollback to a", "savepoint a", "release a", "prepare transaction 'x'", "commit prepared 'x'"] { #expect(one(s).isAboutTransaction, "\(s)") }
-        for s in ["select 1", "prepare a as select 1", "set x = 1", "update t set a = 1 where b", "start_it()"] { #expect(!one(s).isAboutTransaction, "\(s)") }
+        for s in ["begin", "start transaction", "commit", "end", "abort", "rollback", "rollback to a", "savepoint a", "release a", "prepare transaction 'x'", "commit prepared 'x'", "set transaction read only", "set local transaction isolation level serializable", "set transaction_read_only = on", "SET LOCAL transaction_isolation to 'serializable'"] { #expect(one(s).isAboutTransaction, "\(s)") }
+        for s in ["select 1", "prepare a as select 1", "set x = 1", "set local x = 1", "set session characteristics as transaction read only", "set default_transaction_read_only = on", "update t set a = 1 where b", "start_it()"] { #expect(!one(s).isAboutTransaction, "\(s)") }
     }
     @Test func knowsWhatIsKeptAndWhatMakesTables() {
         func one(_ s: String) -> SQLStatement { SQLText(s).statements[0] }
         for s in ["commit", "end", "COMMIT work", "commit prepared 'x'", "prepare transaction 'x'"] { #expect(one(s).isCommit, "\(s)") }; for s in ["rollback", "begin", "prepare a as select 1", "select 'commit'"] { #expect(!one(s).isCommit, "\(s)") }
         for s in ["create table a ()", "drop view v", "alter table a add b int", "select * into a from b", "select make_one()", "do $$ begin end $$", "call make_it()", "rollback", "commit", "set search_path to x", "refresh materialized view v", "comment on table a is 'b'", "grant select on a to b"] { #expect(one(s).canChangeTables, "\(s)") }
         for s in ["insert into a values (1)", "update a set b = 1 where c", "delete from a where b", "with x as (delete from a returning *) select * from x", "merge into a using b on c when matched then do nothing", "copy a to stdout", "truncate a", "begin", "savepoint a", "release a", "explain analyze delete from a", "show x", "vacuum a", "analyze"] { #expect(!one(s).canChangeTables, "\(s)") }
+    }
+    @Test func knowsWhatCanHaveDoneSomethingAlready() {
+        for s in ["call a()", "do $$ begin end $$", "vacuum t", "reindex table t", "create index concurrently on t (a)", "refresh materialized view concurrently m"] { #expect(!one(s).isAllOrNothing, "\(s)") }
+        for s in ["update t set a = 1", "insert into t select 1", "create index on t (a)", "select 'concurrently'", "delete from \"concurrently\""] { #expect(one(s).isAllOrNothing, "\(s)") }
     }
     @Test func knowsWhatLastsAsLongAsTheConnection() {
         for s in ["set search_path to x", "set role me", "set session x = 1", "set time zone 'utc'", "reset x", "prepare a as select 1", "listen x", "create temp table t ()", "create local temporary table t as select 1", "create temporary view v as select 1", "select * into temp x from t", "select set_config('a', 'b', false)", "select pg_advisory_lock(1)", "select pg_catalog.set_config('a', 'b', false)", "load 'x'"] { #expect(one(s).lastsWithConnection, "\(s)") }

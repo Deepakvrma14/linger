@@ -30,6 +30,8 @@ final class PostgresLibrary: @unchecked Sendable {
     let freeCanceller: @convention(c) (OpaquePointer) -> Void
     let onNotice: @convention(c) (Link, @convention(c) (UnsafeMutableRawPointer?, Reply?) -> Void, UnsafeMutableRawPointer?) -> Nothing?
     let copyData: @convention(c) (Link, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>, Int32) -> Int32
+    /// Tells the server that the file it waits for won't come, and why.
+    let endCopy: @convention(c) (Link, Words?) -> Int32
     let free: @convention(c) (UnsafeMutableRawPointer?) -> Void
     /// Rows in small heaps. Since version 17; older ones hand them over one by one.
     let chunks: (@convention(c) (Link, Int32) -> Int32)?
@@ -41,7 +43,7 @@ final class PostgresLibrary: @unchecked Sendable {
         connect = f("PQconnectdbParams"); finish = f("PQfinish"); status = f("PQstatus"); transactionStatus = f("PQtransactionStatus"); socket = f("PQsocket"); singleRows = f("PQsetSingleRowMode"); errorMessage = f("PQerrorMessage")
         send = f("PQsendQuery"); sendOne = f("PQsendQueryParams"); next = f("PQgetResult"); clear = f("PQclear"); replyStatus = f("PQresultStatus"); rowCount = f("PQntuples"); columnCount = f("PQnfields"); command = f("PQcmdStatus"); problem = f("PQresultErrorField")
         columnName = f("PQfname"); columnTable = f("PQftable"); columnType = f("PQftype"); columnNumber = f("PQftablecol"); isNull = f("PQgetisnull"); length = f("PQgetlength"); value = f("PQgetvalue")
-        canceller = f("PQgetCancel"); cancel = f("PQcancel"); freeCanceller = f("PQfreeCancel"); onNotice = f("PQsetNoticeReceiver"); copyData = f("PQgetCopyData"); free = f("PQfreemem")
+        canceller = f("PQgetCancel"); cancel = f("PQcancel"); freeCanceller = f("PQfreeCancel"); onNotice = f("PQsetNoticeReceiver"); copyData = f("PQgetCopyData"); endCopy = f("PQputCopyEnd"); free = f("PQfreemem")
         chunks = dlsym(file, "PQsetChunkedRowsMode").map { unsafeBitCast($0, to: (@convention(c) (Link, Int32) -> Int32).self) }
         guard isWhole else { return nil }
     }
@@ -83,7 +85,7 @@ final class Postgres: @unchecked Sendable {
         var found: [String?]? = nil
         var isTooSlow: Bool { code == "57014" && !wasStopped }
         /// Codes of our own, about changes that have to hit one certain row.
-        static let gone = "row gone", changed = "row changed", several = "several rows"
+        static let gone = "row gone", changed = "row changed", several = "several rows", refused = "row refused"
         /// Stopped before it was even sent.
         static let stopped = Problem(text: "Stopped.", code: "not sent", wasStopped: true)
         var wasSent: Bool { code != Problem.stopped.code }
@@ -94,6 +96,8 @@ final class Postgres: @unchecked Sendable {
     private struct State { var link: OpaquePointer?, canceller: OpaquePointer?, transaction = Transaction.none, running = 0, stopped = 0, isClosing = false
         /// Most things take several steps. These are about all of them together.
         var work = 0, stoppedWork = 0
+        /// They happen inside a transaction that someone has opened.
+        var isInside = false
         var isStopped: Bool { work != 0 && work == stoppedWork }
     }
     private let library: PostgresLibrary
@@ -114,7 +118,7 @@ final class Postgres: @unchecked Sendable {
         let r: Result<T, Problem> = await withCheckedContinuation { done in
             queue.async { [self] in
                 let number = Self.numbers.withLock { $0 += 1; return $0 }
-                state.withLockUnchecked { $0.work = number }; let r = body(); state.withLockUnchecked { $0.work = 0 }
+                state.withLockUnchecked { $0.work = number; $0.isInside = $0.transaction != .none }; let r = body(); state.withLockUnchecked { $0.work = 0 }
                 done.resume(returning: r)
             }
         }
@@ -172,12 +176,14 @@ final class Postgres: @unchecked Sendable {
     }
 
     /// Stops what is going on: the step that is running, and those that would come after it. Does nothing when nothing is.
-    func stop() {
-        let number = state.withLockUnchecked { s in s.stopped = s.running; s.stoppedWork = s.work; return s.running }
+    /// `isAsked`: someone wants that. Otherwise they have only gone elsewhere.
+    func stop(isAsked: Bool = true) {
+        let (number, isInside) = state.withLockUnchecked { s in s.stopped = s.running; s.stoppedWork = s.work; return (s.running, s.isInside) }
         guard number != 0 else { return }
         DispatchQueue.global(qos: .userInitiated).async { [self] in cancel(number) }
-        // The server doesn't answer any more, so nothing can be stopped politely.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 4) { [self] in
+        // The server doesn't answer any more, so nothing can be stopped politely. An open transaction would end with the connection, so it gets more time, and no click puts it at risk.
+        guard isAsked || !isInside else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + (isInside ? 20 : 4)) { [self] in
             state.withLockUnchecked { s in if s.running == number { cut(s.link) } }
         }
     }
@@ -225,22 +231,28 @@ final class Postgres: @unchecked Sendable {
     }
 
     /// A change of our own that has to hit exactly one row. `check` gets what stands there now and keeps it from changing, and that has to be what is expected.
-    struct Edit: Equatable, Sendable { var sql: String, check: String? = nil, expected: [String?] = [] }
+    /// `look` only asks whether the row is there.
+    struct Edit: Equatable, Sendable { var sql: String, check: String? = nil, expected: [String?] = [], look: String? = nil }
     /// Makes all of them, or none. `patience`: how long it waits for a row that someone else is changing.
     func edit(_ all: [Edit], patience: Double = 10) async throws(Problem) -> [Answer] {
         try await work { [self] in
             guard transaction != .failed else { return .failure(.isBroken) }
             let isInside = transaction == .open; var done: [Answer] = [], hasBegun = false, start = isInside ? "savepoint linger_run" : "begin; set local lock_timeout = \(Int(patience * 1000))"
-            func none(_ n: Int) -> Problem { n == 0 ? Problem(text: "This row isn’t there any more.", code: Problem.gone) : Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
+            let refused = Problem(text: "The database didn’t take this change.", hint: "A trigger or a rule there prevents it.", code: Problem.refused)
+            func wrong(_ n: Int, _ e: Edit) -> Problem {
+                guard n == 0 else { return Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
+                // Not every row that is there can be changed.
+                switch e.look.map({ tell($0) }) { case .success(let a)? where !a.rows.isEmpty: return refused; case .failure(let p)?: return p; default: return Problem(text: "This row isn’t there any more.", code: Problem.gone) }
+            }
             func make(_ e: Edit) -> Result<Answer, Problem> {
                 let first = [start, e.check ?? ""].filter { !$0.isEmpty }.joined(separator: "; "); start = ""
                 if !first.isEmpty {
                     switch tell(first) {
                     case .failure(var p): p.position = nil; hasBegun = hasBegun || p.wasSent; return .failure(p)
-                    case .success(let a): hasBegun = true; if e.check != nil { guard a.rows.count == 1 else { return .failure(none(a.rows.count)) }; if a.rows[0] != e.expected { return .failure(Problem(text: "Someone has changed this meanwhile.", code: Problem.changed, found: a.rows[0])) } }
+                    case .success(let a): hasBegun = true; if e.check != nil { guard a.rows.count == 1 else { return .failure(wrong(a.rows.count, e)) }; if a.rows[0] != e.expected { return .failure(Problem(text: "Someone has changed this meanwhile.", code: Problem.changed, found: a.rows[0])) } }
                     }
                 }
-                return one(e.sql, .max).flatMap { a in let n = a.command.split(separator: " ").last.flatMap { Int($0) } ?? 0; return n == 1 ? .success(a) : .failure(none(n)) }
+                return one(e.sql, .max).flatMap { a in let words = a.command.split(separator: " "), n = words.last.flatMap { Int($0) } ?? 0; return n == 1 ? .success(a) : .failure(n == 0 && words.first == "INSERT" ? refused : wrong(n, e)) }
             }
             for (i, e) in all.enumerated() {
                 switch make(e) {
@@ -313,7 +325,7 @@ final class Postgres: @unchecked Sendable {
             case 1: let said = l.command(r).map { String(cString: $0) } ?? ""; if a.columns.isEmpty { a.command = said }; isNew = true
             case 3:   // It sends a file. Nobody asked for one here, so it is let through unread.
                 var line: UnsafeMutablePointer<CChar>?; while l.copyData(link, &line, 0) > 0 { l.free(line) }
-            case 4: state.withLockUnchecked { $0.isClosing = true }; return .failure(Problem(text: "This waits for a file, which only psql can give it. Use the terminal for it.", isLost: true))
+            case 4: _ = l.endCopy(link, "Linger has no file for it"); problem = problem ?? Problem(text: "This waits for a file, which only psql can give it. Use the terminal for it.")
             case 0: break
             default:
                 func field(_ c: Character) -> String? { l.problem(r, Int32(c.asciiValue!)).map { String(cString: $0) } }

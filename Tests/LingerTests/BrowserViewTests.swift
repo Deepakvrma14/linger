@@ -35,6 +35,12 @@ extension Windows {
         r.model.tab = .terminals; #expect(v.isHidden && r.focus == id && !r.model.showsDatabase); r.model.tab = .databases; #expect(!v.isHidden && r.window.firstResponder === grid.rows)
         r.model.select(id); #expect(v.isHidden && r.focus == id && r.model.tab == .terminals); r.model.databases.browse("dev"); #expect(!v.isHidden && b.page.table?.name == "users"); r.model.closeFront(); #expect(v.isHidden && r.model.workspace.terminals.count == 1, "⌘W leads back and closes nothing")
     }
+    @Test func whatIsBeingWrittenInACellCountsWhenLeaving() async {
+        defer { r.end() }; await start(); let d = r.model.databases, app = AppDelegate(); app.use(r.model, r.main); var asked: [String] = []; r.model.ask = { title, text, _, _, then in asked.append(title + " " + text); then(false) }
+        #expect(app.lostByQuitting() == nil); b.page.cursor = GridPlace(row: 1, column: column("name")); grid.edit(); #expect(grid.editor?.hasKeyboard == true); await press("x")
+        #expect(app.lostByQuitting() == "1 change on “dev” isn’t saved."); #expect(b.unsaved == 1 && grid.editor == nil)
+        b.takeBack(); grid.edit(); await press("y"); d.disconnect("dev"); #expect(asked.count == 1 && asked.last?.contains("1 change on “dev” isn’t saved.") == true && d.shown != nil, "\(asked)")
+    }
     private var view: NSPoint { grid.scroll.contentView.bounds.origin }
     private func scroll(to p: NSPoint) { grid.scroll.contentView.scroll(to: p); grid.scroll.reflectScrolledClipView(grid.scroll.contentView) }
     @Test func aWiderColumnShowsMore() async {

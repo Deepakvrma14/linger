@@ -323,14 +323,16 @@ extension NSImage {
         }
         menu.items.append(.separator())
         let lines = chosen?.rows ?? at.row...at.row, words = lines.count == 1 ? "Row" : "\(lines.count) Rows", isGoing = lines.allSatisfy(b.going.contains)
+        // The rows can be read again while this is open.
+        let these = b.lines(lines), size = chosen.map { $0.rows.count * $0.columns.count }
         if let cell = b.cell(at), !isGoing {
             if !many { menu.items.append(MenuAction("Change…") { [weak self] in self?.edit() }) }
-            if many || value != nil, column.column?.isRequired != true, !hasWholeRows { menu.items.append(MenuAction("Set to Null") { [weak self] in self?.deleteChosen() }) }
+            if many || value != nil, column.column?.isRequired != true, !hasWholeRows { menu.items.append(MenuAction("Set to Null") { [weak self] in if let self, chosen.map({ $0.rows.count * $0.columns.count }) == size { deleteChosen() } }) }
             if b.changed[at] != nil { menu.items.append(MenuAction("Take This Change Back") { b.change([cell], to: value) }) }
         }
         if b.canChange(row: at.row) {
-            if lines.count == 1, !isGoing { menu.items.append(MenuAction("Duplicate Row…") { b.duplicateRow(at.row) }) }
-            menu.items.append(isGoing ? MenuAction("Keep \(words)") { b.keepRows(lines) } : MenuAction("Delete \(words)") { b.deleteRows(lines) })
+            if lines.count == 1, !isGoing, let l = these.first { menu.items.append(MenuAction("Duplicate Row…") { b.duplicateRow(l) }) }
+            menu.items.append(isGoing ? MenuAction("Keep \(words)") { b.keepRows(these) } : MenuAction("Delete \(words)") { b.deleteRows(these) })
         }
         menu.items.append(MenuAction(b.showsDetails ? "Hide Details" : "Show Details") { b.showsDetails.toggle() })
         return menu

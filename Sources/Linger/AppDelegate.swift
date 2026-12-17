@@ -80,14 +80,18 @@ import SwiftUI
     func applicationDidResignActive(_ notification: Notification) { if model?.showsNumbers == true { model.showsNumbers = false } }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { main.show(); return true }
+    /// What quitting would end, in words. Nil when everything goes on without the app.
+    func lostByQuitting() -> String? {
+        model.databases.finishWriting()
+        let lost = model.lostByQuitting, open = model.databases.lost(with: model.databases.unfinished)
+        let names = lost.first.map { first in lost.count == 1 ? "“\(model.name(first))” is an ordinary login on \(first.place.title), so what runs in it will be stopped." : "\(lost.map { "“\(model.name($0))”" }.formatted(.list(type: .and))) are ordinary logins, so what runs in them will be stopped." }
+        let all = [open, names].compactMap(\.self); return all.isEmpty ? nil : all.joined(separator: " ")
+    }
     /// Terminals go on without the app. Only an ordinary login on a machine ends with it, so that is the one thing to ask about. The Mac itself is never kept waiting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !isEnding, let model, NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) == nil else { return .terminateNow }
-        let lost = model.lostByQuitting, open = model.databases.lost(with: model.databases.unfinished).map { $0 + " " } ?? ""
-        guard !lost.isEmpty || !open.isEmpty else { return .terminateNow }
+        guard !isEnding, model != nil, NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) == nil, let why = lostByQuitting() else { return .terminateNow }
         main.show()
-        let names = lost.first.map { first in lost.count == 1 ? "“\(model.name(first))” is an ordinary login on \(first.place.title), so what runs in it will be stopped." : "\(lost.map { "“\(model.name($0))”" }.formatted(.list(type: .and))) are ordinary logins, so what runs in them will be stopped." } ?? ""
-        model.ask("Quit Linger?", open + names + (names.isEmpty ? "" : " ") + "Everything else goes on.", "Quit", true) { [weak self] in if $0 { self?.isEnding = true; NSApp.terminate(nil) } }
+        model.ask("Quit Linger?", why + " Everything else goes on.", "Quit", true) { [weak self] in if $0 { self?.isEnding = true; NSApp.terminate(nil) } }
         return .terminateCancel
     }
     func applicationWillTerminate(_ notification: Notification) { model?.quit() }

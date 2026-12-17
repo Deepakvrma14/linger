@@ -6,22 +6,22 @@ import Testing
 /// Looking at databases, without the window but with a real server.
 extension Windows {
 @MainActor @Suite(.serialized, .enabled(if: LivePostgres.isInstalled)) struct BrowserTests {
-    private func open(_ name: String = "dev", _ databases: [String: String] = [:], _ more: String = "") async -> (Rig, Browser) {
+    func open(_ name: String = "dev", _ databases: [String: String] = [:], _ more: String = "") async -> (Rig, Browser) {
         let r = Rig(), all = databases.isEmpty ? [name: "shop"] : databases
         r.home.write("config/databases.conf", all.sorted { $0.key < $1.key }.map { "[\($0.key)]\nhost = \(LivePostgres.folder)\nuser = me\ndatabase = \($0.value)\n\(more)\n" }.joined())
         r.model.databases.refresh(); let b = r.model.databases.browse(name); #expect(await r.wait { b.phase == .open }, "\(b.phase)"); return (r, b)
     }
-    private func settled(_ r: Rig, _ b: Browser) async { #expect(await r.wait { !b.isBusy }) }
-    private func go(_ r: Rig, _ b: Browser, _ table: String) async { b.go(to: b.catalog!.find(schema: nil, name: table)!); await settled(r, b) }
-    private func run(_ r: Rig, _ b: Browser, _ sql: String) async { b.sql = sql; b.run(); await settled(r, b) }
-    private func own(_ more: String = "") -> String { let name = LivePostgres.shopOfItsOwn(); if !more.isEmpty { _ = LivePostgres.psql(name, more) }; return name }
-    private func count(_ name: String, _ what: String = "plain") -> String { LivePostgres.psql(name, "select count(*) from \(what)") }
-    private func person(_ name: String, _ id: Int, _ column: String = "name") -> String { LivePostgres.psql(name, "select \(column) from users where id = \(id)") }
+    func settled(_ r: Rig, _ b: Browser) async { #expect(await r.wait { !b.isBusy }) }
+    func go(_ r: Rig, _ b: Browser, _ table: String) async { b.go(to: b.catalog!.find(schema: nil, name: table)!); await settled(r, b) }
+    func run(_ r: Rig, _ b: Browser, _ sql: String) async { b.sql = sql; b.run(); await settled(r, b) }
+    func own(_ more: String = "") -> String { let name = LivePostgres.shopOfItsOwn(); if !more.isEmpty { _ = LivePostgres.psql(name, more) }; return name }
+    func count(_ name: String, _ what: String = "plain") -> String { LivePostgres.psql(name, "select count(*) from \(what)") }
+    func person(_ name: String, _ id: Int, _ column: String = "name") -> String { LivePostgres.psql(name, "select \(column) from users where id = \(id)") }
     /// Breaks off every connection there, but the one that does it.
-    private func cut(_ name: String) { _ = LivePostgres.psql("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = '\(name)'") }
-    private func place(_ b: Browser, _ row: Int, _ name: String) -> GridPlace { GridPlace(row: row, column: b.page.columns.firstIndex { $0.name == name }!) }
-    private func change(_ b: Browser, _ row: Int, _ name: String, _ value: String?) { b.change(row: row, column: place(b, row, name).column, to: value) }
-    private func column(_ b: Browser, _ name: String) -> [String?] { let i = b.page.columns.firstIndex { $0.name == name }!; return b.page.rows.map { $0[i] } }
+    func cut(_ name: String) { _ = LivePostgres.psql("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = '\(name)'") }
+    func place(_ b: Browser, _ row: Int, _ name: String) -> GridPlace { GridPlace(row: row, column: b.page.columns.firstIndex { $0.name == name }!) }
+    func change(_ b: Browser, _ row: Int, _ name: String, _ value: String?) { b.change(row: row, column: place(b, row, name).column, to: value) }
+    func column(_ b: Browser, _ name: String) -> [String?] { let i = b.page.columns.firstIndex { $0.name == name }!; return b.page.rows.map { $0[i] } }
 
     @Test func showsATable() async {
         let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); let p = b.page
@@ -32,7 +32,7 @@ extension Windows {
         b.more(); #expect(!b.isBusy)
     }
     /// `entries`: without a database, so each is about the whole server.
-    private func servers(_ entries: String...) -> Rig { let r = Rig(); r.home.write("config/databases.conf", entries.map { "[\($0)]\nhost = \(LivePostgres.folder)\nuser = me\n" }.joined(separator: "\n")); r.model.databases.refresh(); return r }
+    func servers(_ entries: String...) -> Rig { let r = Rig(); r.home.write("config/databases.conf", entries.map { "[\($0)]\nhost = \(LivePostgres.folder)\nuser = me\n" }.joined(separator: "\n")); r.model.databases.refresh(); return r }
 
     @Test func aServerShowsItsDatabases() async {
         let r = servers("dev"), d = r.model.databases; defer { r.end() }
@@ -164,7 +164,7 @@ extension Windows {
 
     @Test func whatWillChangeIsMarked() async {
         let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); change(b, 2, "status", "new"); #expect(b.changed == [place(b, 2, "status"): "new"]); b.sql += " "; #expect(b.changed.isEmpty && b.waiting.isEmpty, "changed by hand, it may do something else")
-        b.deleteRows(1...1); #expect(b.going == [1] && b.changed.isEmpty); b.takeBack(); #expect(b.going.isEmpty && !b.isDraft)
+        b.deleteRows(1...1); #expect(b.going == [1] && b.changed == [place(b, 2, "status"): "new"], "what it was written over isn't lost with that"); b.takeBack(); #expect(b.going.isEmpty && b.changed.isEmpty && !b.isDraft && b.history.first?.text.contains("delete from users") == true, "several at once can be found again")
     }
     @Test func severalChangesAreSavedTogether() async {
         let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "users")

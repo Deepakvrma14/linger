@@ -74,7 +74,7 @@ import UniformTypeIdentifiers
         let name = plain(f.name.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")), limit: 60), host = f.host.trimmingCharacters(in: .whitespacesAndNewlines), port = f.port.trimmingCharacters(in: .whitespaces)
         func some(_ s: String) -> String? { let s = s.trimmingCharacters(in: .whitespacesAndNewlines); return s.isEmpty ? nil : s }
         if name.isEmpty { return problem("It needs a name.", .name) }
-        refresh(); if name != f.original, self[name] != nil { return problem("There is already one called “\(name)”.", .name) }
+        finishWriting(); refresh(); if name != f.original, self[name] != nil { return problem("There is already one called “\(name)”.", .name) }
         if host.isEmpty { return problem("Where is it? The host is missing.", .host) }
         guard let number = port.isEmpty ? 5432 : Int(port), (1...65535).contains(number) else { return problem("The port has to be a number.", .port) }
         let d = Database(name: name, host: host, port: number, user: some(f.user), password: f.password.isEmpty ? nil : f.password, database: some(f.database), via: some(f.via ?? ""), isCareful: f.isDecided || f.isCareful != Database.soundsLikeProduction(name, some(f.database)) ? f.isCareful : nil, settings: f.settings)
@@ -99,6 +99,7 @@ import UniformTypeIdentifiers
 
     /// Takes it out of the list. Nothing happens to the database itself.
     func remove(_ d: Database) {
+        finishWriting()
         model.ask("Remove “\(d.name)” from the list?", "Its address\(d.password == nil ? "" : " and password") will be deleted from \(path). Nothing happens to the database itself.\(lost(with: browsers(of: d.name)).map { " " + $0 } ?? "")", "Remove", true) { [weak self] isSure in
             guard let self, isSure else { return }
             let all = self.browsers(of: d.name); if self.write(DatabaseFile.removing(d.name, from: self.text)) { all.forEach(self.letGo) }
@@ -152,7 +153,7 @@ import UniformTypeIdentifiers
         if from !== b {
             b.come(from: from, isChosen: isChosen); from?.isLeft()
             // It has done its work once a database is chosen.
-            if let from, from.isServer, from.entry == b.entry { from.close(); browsers[from.name] = nil }
+            if let from, from.isServer, from.entry == b.entry, !from.isUnfinished { from.close(); browsers[from.name] = nil }
         }
         if let newer = shown, newer !== b { return newer }
         if model.panel != nil { model.putAway() }
@@ -204,10 +205,13 @@ import UniformTypeIdentifiers
     func disconnect(_ entry: String) { leave(browsers(of: entry), entry) }
     func leave(_ b: Browser) { leave([b], b.name) }
     private func leave(_ all: [Browser], _ name: String) {
+        finishWriting()
         guard let why = lost(with: all) else { all.forEach(letGo); return }
         model.ask("Disconnect “\(name)”?", why, "Disconnect", true) { [weak self] in if $0, let self { all.forEach(letGo) } }
     }
     private func letGo(_ b: Browser) { guard browsers[b.name] === b else { return }; b.close(); browsers[b.name] = nil; if shown === b { shown = nil; model.onArrange(); model.look(); model.refreshLine(); model.focusTerminal() } }
+    /// What someone is writing in a cell right now counts, too.
+    func finishWriting() { shown?.onLeave() }
     /// Those with something that would be lost.
     var unfinished: [Browser] { browsers.values.filter(\.isUnfinished).sorted { $0.name < $1.name } }
     /// What would be lost with these, in words.
@@ -230,7 +234,7 @@ import UniformTypeIdentifiers
         }
     }
     var open: [Browser] { (shown.map { [$0] } ?? []) + browsers.values.filter { $0 !== shown } }
-    func leaveAll() { saveMemories(); for b in browsers.values { b.close() } }
+    func leaveAll() { for b in browsers.values { b.close() }; saveMemories() }
     /// After waking up or on a new network, connections only look alive.
     func hurry() { for b in browsers.values { b.renew() } }
 

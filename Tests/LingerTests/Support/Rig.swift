@@ -52,7 +52,7 @@ import Vision
 
     /// Lets go of everything first, so that nothing is opened anew, then ends what runs.
     func end() {
-        model.pulses.stop(); for c in model.controllers.values { c.leave() }
+        model.pulses.stop(); model.databases.leaveAll(); for c in model.controllers.values { c.leave() }
         for k in [keeper, Keeper(program: keeper.program, folder: home.url.path + "/far/.linger/sessions")] { for r in k.running() { k.end(r.id) } }
         home.remove()
     }

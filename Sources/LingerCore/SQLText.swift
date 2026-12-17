@@ -155,10 +155,15 @@ public struct SQLStatement: Sendable {
     private var sendsHere: Bool { var depth = 0; for i in words.indices { if value(i) == "(" { depth += 1 } else if value(i) == ")" { depth -= 1 } else if depth == 0, value(i) == "to" { return value(i + 1) == "stdout" } }; return false }
 
     /// It begins one, ends one or marks a place in it, so nothing can be put around it.
-    public var isAboutTransaction: Bool { ["begin", "start", "commit", "end", "abort", "rollback", "savepoint", "release"].contains(value(0)) || value(0) == "prepare" && value(1) == "transaction" }
+    public var isAboutTransaction: Bool { ["begin", "start", "commit", "end", "abort", "rollback", "savepoint", "release"].contains(value(0)) || value(0) == "prepare" && value(1) == "transaction" || setsTransaction }
+    /// `set transaction read only`, however it is written. At the end of a savepoint, the server forgets it again.
+    private var setsTransaction: Bool { guard value(0) == "set" else { return false }; let i = ["local", "session"].contains(value(1)) ? 2 : 1; return value(i) == "transaction" || value(i).hasPrefix("transaction_") }
 
     /// Everything before it is kept for good with this one.
     public var isCommit: Bool { ["commit", "end"].contains(value(0)) || value(0) == "prepare" && value(1) == "transaction" }
+
+    /// It is done as a whole, or not at all. The others can have kept something already when they are stopped.
+    public var isAllOrNothing: Bool { !["call", "do", "vacuum", "reindex", "cluster"].contains(value(0)) && !words.contains { [.word, .keyword].contains($0.kind) && $0.value == "concurrently" } }
 
     /// There may be other tables afterwards, or they may look different. A function can do that too, and the end of a transaction in which it was done.
     public var canChangeTables: Bool {
