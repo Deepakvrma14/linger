@@ -25,6 +25,8 @@ import SwiftTerm
     var wasUsed = false
     /// What this terminal was opened for. Typed as soon as the shell is ready for it.
     var whenReady: [String] = []
+    /// There while a picture or a file is on its way to the machine.
+    var meanwhile: Meanwhile?
     /// The line that runs, exactly as it was typed. Kept nowhere else, because it can hold a secret.
     private var typedLine: String?
     /// The shell says when it waits for a command. An ordinary login on a machine doesn't, and neither does a shell that Linger has no hooks for.
@@ -284,9 +286,11 @@ import SwiftTerm
     /// An ordinary login on a machine, which ends with its connection, and it doesn't look as if it waits for a command.
     var isBusyLogin: Bool { connection?.system != nil && connection?.isUp == true && wasUsed && !looksLikePrompt(view.lineBeforeCursor) }
 
-    /// The Mac's own ways to move in a line, in the words shells and Claude understand.
+    /// The Mac's own ways to move in a line, in the words shells and Claude understand, and ⌃V in a chat on a machine.
     func editingKey(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command else { return false }
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if flags == .control, event.characters == "\u{16}" || event.charactersIgnoringModifiers == "v" { return pasteForClaude(event) }
+        guard flags == .command else { return false }
         switch event.specialKey {
         case .leftArrow?: view.send(txt: "\u{1}")
         case .rightArrow?: view.send(txt: "\u{5}")

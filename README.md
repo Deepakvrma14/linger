@@ -47,7 +47,9 @@ folders and offers to go on with the chats.
 marked as new until it is opened. The round arrow next to Connect reads the file again. On the first visit Linger asks
 whether it may keep work running there. A yes puts a small program into `~/.linger` on that machine; Settings can
 remove it again.
-Files and pictures dropped on a terminal there are copied to `~/.linger/files` and stay until you delete them.
+Files and pictures that you drop on a terminal there, or paste with ⌘V, are copied to `~/.linger/files`, and their path
+is typed for you. They stay there until you delete them. In a chat on a machine, ⌃V does the same: a picture, a file or
+text that you copied on this Mac arrives in the chat.
 When a machine is slow, the line at the top says why: a program that keeps its disk or CPU busy, too little memory, or
 a slow connection.
 

@@ -6,10 +6,12 @@ import Testing
     /// Output arrives on its own thread, at any moment, also right while someone asks how long it has been quiet.
     @Test func canBeAskedWhileOutputPoursIn() {
         let rest = Rest(), answers = Answers()
+        // Before anything has come in, it has been quiet for as long as the Mac has been running.
+        rest.touch()
         DispatchQueue.concurrentPerform(iterations: 4) { i in
             for _ in 0..<400_000 { if i % 2 == 0 { rest.touch() } else { answers.note(rest.quiet) } }
         }
-        #expect(answers.least >= 0 && answers.most < 5)
+        #expect(answers.least >= 0 && answers.most < 5, "\(answers.least) … \(answers.most) s")
     }
 
     @Test @MainActor func saysSoOnceWhenItIsQuiet() async throws {

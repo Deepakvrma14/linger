@@ -117,7 +117,7 @@ Linger talks to the server through Postgres' own library, the one that comes wit
 
 **Copying.** Claude takes the mouse in its full-screen view and copies what you drag over. On a machine it can't reach this Mac's clipboard and asks the terminal to do it (OSC 52). Apple's Terminal ignores that; here it works, and the top line says "Copied".
 
-**Also:** lined-up messages sent when Claude is done or the machine is back; `localhost` links on a machine opened here through a tunnel; files and screenshots dropped on a machine terminal are uploaded and their path pasted; search through everything seen in the last 30 days (stored only here, readable only by you, can be switched off).
+**Also:** lined-up messages sent when Claude is done or the machine is back; `localhost` links on a machine opened here through a tunnel; files and screenshots dropped on a machine terminal or pasted into it are uploaded and their path pasted, also with ⌃V in a chat, which could only ever find the machine's own empty clipboard (what is typed while they are on their way waits behind them, for three seconds at most); search through everything seen in the last 30 days (stored only here, readable only by you, can be switched off).
 
 ## Looks
 
