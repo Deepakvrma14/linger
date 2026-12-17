@@ -7,7 +7,7 @@ public enum MachineScript {
     public static let folder = ProcessInfo.processInfo.environment["LINGER_REMOTE"] ?? ".linger"
     static let start = "L=\"$HOME/\(folder)\"; Z=\"$L/bin/zmx-\(Keeper.version)\"; export ZMX_DIR=\"$L/sessions\" ZMX_NO_DETACH_KEY=1; "
 
-    static func wrap(_ script: String, _ arguments: [String] = []) -> String { "exec sh -c " + (["'" + script.replacingOccurrences(of: "'", with: "'\\''") + "'", "linger"] + arguments.map(shellQuoted)).joined(separator: " ") }
+    static func wrap(_ script: String, _ arguments: [String] = []) -> String { "exec sh -c " + (["'" + script.replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'", "linger"] + arguments.map(shellQuoted)).joined(separator: " ") }
 
     /// Opens a terminal that stays when the connection goes, or goes back to it. Without the helper it is an ordinary login.
     /// `isKept`: the helper there has it. Should the helper be in trouble, nothing else may take its place.

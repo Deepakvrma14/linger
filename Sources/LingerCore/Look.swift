@@ -64,10 +64,10 @@ public enum Condition: Codable, Hashable, Sendable {
         }
     }
 
-    static func escaped(_ s: String) -> String { s.reduce(into: "") { if "\\%_".contains($1) { $0.append("\\") }; $0.append($1) } }
+    static func escaped(_ s: String) -> String { signs(of: s).reduce(into: "") { if "\\%_".contains($1) { $0.append("\\") }; $0.append($1) } }
     /// The words inside a pattern, when it only has signs for "anything" at its ends.
     fileprivate static func unescaped(_ pattern: String) -> (text: String, isOpenAtStart: Bool, isOpenAtEnd: Bool)? {
-        var out = "", rest = pattern[...], start = false, end = false
+        var out = "", rest = signs(of: pattern)[...], start = false, end = false
         if rest.first == "%" { start = true; rest.removeFirst() }
         while let c = rest.popFirst() {
             if c == "\\" { guard let next = rest.popFirst() else { return nil }; out.append(next) } else if c == "_" { return nil } else if c == "%" { guard rest.isEmpty else { return nil }; end = true } else { out.append(c) }
@@ -102,7 +102,7 @@ public struct Look: Codable, Hashable, Sendable {
 
     /// Inside a whole row, the server writes these two signs twice.
     private static func searched(_ words: String, in t: Relation) -> String {
-        let written = words.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\"\"")
+        let written = words.replacingOccurrences(of: "\\", with: "\\\\", options: .literal).replacingOccurrences(of: "\"", with: "\"\"", options: .literal)
         return "(\(sqlName(t.name)).*)::text ilike \(sqlText("%" + Condition.escaped(written) + "%"))"
     }
     private func rows(_ t: Relation, _ facts: TableFacts?) -> String {
@@ -256,7 +256,7 @@ public struct Look: Codable, Hashable, Sendable {
 
     private static func search(_ p: [SQLToken], _ table: String) -> String? {
         guard p.count == 9, p[1].isName, p[1].value == table, [0, 2, 3, 4, 5, 6, 7].map({ p[$0].value }) == ["(", ".", "*", ")", "::", "text", "ilike"], let x = unquoted(p[8].value).flatMap(Condition.unescaped), x.isOpenAtStart, x.isOpenAtEnd, !x.text.isEmpty else { return nil }
-        return x.text.replacingOccurrences(of: "\"\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+        return x.text.replacingOccurrences(of: "\"\"", with: "\"", options: .literal).replacingOccurrences(of: "\\\\", with: "\\", options: .literal)
     }
 }
 

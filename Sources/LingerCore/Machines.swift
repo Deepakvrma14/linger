@@ -116,7 +116,14 @@ public func rankMachines(_ names: [String], history: [String]) -> [String] {
 /// Safe inside any shell's command line.
 public func shellQuoted(_ text: String) -> String {
     if !text.isEmpty, text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_./:=@,+%".contains($0)) }) { return text }
-    return "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    return "'" + text.replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
+}
+/// Its letters, and every sign of the keyboard by itself. For Swift, an apostrophe with an accent on it is one letter, and so is a semicolon behind some letters of other scripts. Whoever reads this after us sees the sign all the same.
+func signs(of text: String) -> [Character] {
+    text.flatMap { c -> [Character] in
+        let all = c.unicodeScalars; guard all.count > 1, all.contains(where: { $0.isASCII && !Character($0).isLetter && !Character($0).isNumber }) else { return [c] }
+        return all.map(Character.init)
+    }
 }
 
 /// How to reach a machine: what was typed after `ssh`, and what Linger adds to keep the connection healthy.
