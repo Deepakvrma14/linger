@@ -170,7 +170,7 @@ private struct ServerList: View {
     var body: some View {
         let databases = model.databases, entry = browser.entry
         Finder(prompt: "Find a database", none: "There is no database you may open.", noneFound: "No database has a name like that.", groups: groups, go: { databases.browse(entry + "/" + $0.id) }, leave: { databases.choosesDatabase = false; model.focusTerminal() }, current: browser.databaseName.map { Entry(id: $0) }, isFirst: true) { e, isShown, isChosen in
-            ListRow(sign: "cylinder", title: e.id, detail: browser.sizes[e.id].map(shortSize) ?? "", isShown: isShown, isChosen: isChosen) { databases.browse(entry + "/" + e.id) }
+            ListRow(sign: databases.isCareful(entry + "/" + e.id) ? "lock" : "cylinder", title: e.id, detail: browser.sizes[e.id].map(shortSize) ?? "", isShown: isShown, isChosen: isChosen) { databases.browse(entry + "/" + e.id) }
                 .contextMenu { Button("Open") { databases.browse(entry + "/" + e.id) }; Button("Open in a Terminal") { if let d = databases[entry + "/" + e.id] { databases.open(d) } } }
         }
     }

@@ -62,7 +62,7 @@ import UniformTypeIdentifiers
     /// False when there is no database in the text.
     @discardableResult func fill(from text: String) -> Bool {
         guard form != nil, var d = Database.pasted(text) else { return false }
-        if d.name.isEmpty { d.name = form!.name; d.isCareful = form!.isCareful } else if form!.original == nil, self[d.name] != nil { d.name = form!.name }
+        if d.name.isEmpty { d.name = form!.name; d.isCareful = d.isCareful || form!.isCareful } else if form!.original == nil, self[d.name] != nil { d.name = form!.name }
         if d.via == nil { d.via = form!.via }
         form!.take(d); form!.place = .name; return true
     }
@@ -77,7 +77,7 @@ import UniformTypeIdentifiers
         refresh(); if name != f.original, self[name] != nil { return problem("There is already one called “\(name)”.", .name) }
         if host.isEmpty { return problem("Where is it? The host is missing.", .host) }
         guard let number = port.isEmpty ? 5432 : Int(port), (1...65535).contains(number) else { return problem("The port has to be a number.", .port) }
-        let d = Database(name: name, host: host, port: number, user: some(f.user), password: f.password.isEmpty ? nil : f.password, database: some(f.database), via: some(f.via ?? ""), isCareful: f.isCareful, settings: f.settings)
+        let d = Database(name: name, host: host, port: number, user: some(f.user), password: f.password.isEmpty ? nil : f.password, database: some(f.database), via: some(f.via ?? ""), isCareful: f.isDecided || f.isCareful != Database.soundsLikeProduction(name, some(f.database)) ? f.isCareful : nil, settings: f.settings)
         if !isSure, let old = f.original, let why = lost(with: browsers(of: old)) { model.ask("Connect to “\(old)” anew?", why, "Save and Open", true) { [weak self] in if $0 { self?.save(isSure: true) } }; return false }
         let before = f.original.flatMap { self[$0] }, new = DatabaseFile.saving(d, in: text, over: before?.name)
         isFilling = true; defer { isFilling = false }

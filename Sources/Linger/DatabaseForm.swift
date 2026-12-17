@@ -6,15 +6,17 @@ struct DatabaseForm: Equatable {
     enum Place { case paste, name, host, port, database, user, password }
     /// The name it has in the file, when it's there already.
     var original: String?
-    var name = "" { didSet { problem = nil; if !isDecided { isCareful = Database.soundsLikeProduction(name) || wasCareful } } }
+    var name = "" { didSet { problem = nil; guess() } }
     var host = "" { didSet { problem = nil } }
     var port = "5432" { didSet { problem = nil } }
-    var user = "", password = "", database = "", via: String?
+    var user = "", password = "", via: String?
+    var database = "" { didSet { guess() } }
     var isCareful = false
     /// The entry that is being changed is read-only. A new name doesn't take that away.
     var wasCareful = false
-    /// Someone has said themselves whether it's read-only. Until then, its name does.
+    /// Someone has said themselves whether it's read-only. Until then, its names do.
     var isDecided = false
+    private mutating func guess() { if !isDecided { isCareful = Database.soundsLikeProduction(name, database) || wasCareful } }
     /// More from the address, like sslmode.
     var settings: [String: String] = [:]
     var problem: String?
@@ -22,7 +24,7 @@ struct DatabaseForm: Equatable {
     var place = Place.paste
 
     mutating func take(_ d: Database) {
-        isDecided = d.isCareful != Database.soundsLikeProduction(d.name)
+        isDecided = d.isDecided || d.isCareful != Database.soundsLikeProduction(d.name, d.database)
         name = d.name; host = d.host; port = String(d.port); user = d.user ?? ""; password = d.password ?? ""; database = d.database ?? ""; via = d.via; isCareful = d.isCareful; settings = d.settings
     }
 }

@@ -32,7 +32,7 @@ private func problems(_ text: String) -> [String] { DatabaseFile(text).problems.
     }
     @Test func aServerHoldsManyDatabases() {
         let all = DatabaseFile("[dev]\nhost = h\nuser = u\nvia = box\n[prod]\nhost = p\ndatabase = %s\n").databases; #expect(all.map(\.database) == [nil, nil], "a placeholder is no name")
-        let b = all[1].on("billing"); #expect(b.name == "prod/billing" && b.database == "billing" && b.isCareful && b.host == "p" && !all[0].on("prod").isCareful, "what counts is the server")
+        let b = all[1].on("billing"); #expect(b.name == "prod/billing" && b.database == "billing" && b.isCareful && b.host == "p" && all[0].on("prod").isCareful && all[0].on("shop_production").isCareful && !all[0].on("shop").isCareful, "both names count")
         #expect(all[0].environment(local: nil)["PGDATABASE"] == "postgres" && all[0].parameters(local: nil)["dbname"] == "postgres" && b.parameters(local: nil)["dbname"] == "billing", "every server has that one")
         #expect(all[0].detail == "h through box" && all[0].place == "h through box" && b.detail == "billing on p" && b.place == "p")
         for s in ["%s", "%v", "{}", "{name}", "${DB_NAME}", "$DB_NAME", "<database>", "{{ db }}"] { #expect(DatabaseFile("[a]\nhost = h\ndatabase = \(s)").databases[0].database == nil, "\(s)") }
@@ -41,6 +41,8 @@ private func problems(_ text: String) -> [String] { DatabaseFile(text).problems.
     @Test func prodIsHandledWithCare() {
         func careful(_ name: String, _ more: String = "") -> Bool? { one("[\(name)]\nhost = h\n\(more)")?.isCareful }
         #expect(careful("prod") == true && careful("Production EU") == true && careful("shop-prod") == true && careful("prod", "careful = no") == false)
+        #expect(careful("main", "database = prod") == true && careful("main", "url = postgres://me@h/shop_live") == true && careful("main", "database = prod\ncareful = no") == false && careful("main", "database = preprod") == false, "whatever the block is called")
+        let sure = one("[main]\nhost = h\ncareful = no")!; #expect(!sure.on("prod").isCareful, "the file says so"); #expect(one("[main]\nhost = h\ncareful = yes")!.on("shop").isCareful)
         #expect(careful("preprod") == false && careful("pre-prod") == false && careful("nonprod") == false && careful("product-dev") == false && careful("dev", "careful = yes") == true && careful("dev") == false)
     }
     @Test func whatIsMeantToBeCarefulIsNeverTakenForANo() {

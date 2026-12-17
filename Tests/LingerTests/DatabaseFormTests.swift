@@ -25,6 +25,11 @@ extension Windows {
         let mode = (try? FileManager.default.attributesOfItem(atPath: r.home.url.path + "/config/databases.conf"))?[.posixPermissions] as? Int; #expect(mode == 0o600, "it holds a password"); #expect(d.shown?.name == "dev" && r.model.showsDatabase); #expect(await r.wait { if case .failed = d.shown?.phase { true } else { false } })
         d.add(); #expect(d.form?.name == "staging", "the next one that isn't there yet"); d.form?.name = "dev"; d.form?.host = "x"; #expect(!d.save() && d.form?.problem?.contains("already") == true); d.form?.name = "prod"; #expect(d.form?.isCareful == true && d.save() && d["prod"]?.isCareful == true && !file.contains("careful"))
     }
+    @Test func aDatabaseCalledProdIsReadOnlyWhereverItIs() {
+        defer { r.end() }; d.add(); _ = d.fill(from: "postgres://app:pw@localhost:1/shop_prod"); #expect(d.form?.name == "dev" && d.form?.isCareful == true); d.form?.database = "shop"; #expect(d.form?.isCareful == false); d.form?.database = "prod"; #expect(d.save() && d["dev"]?.isCareful == true && !file.contains("careful"), "\(file)")
+        r.home.write("config/databases.conf", "[main]\nhost = h\n"); d.refresh(); #expect(d.isCareful("main/prod") && !d.isCareful("main/shop") && !d.isCareful("main")); d.change(d["main"]!); #expect(d.form?.isDecided == false); d.form?.isDecided = true; #expect(d.save() && file.contains("careful = no") && !d.isCareful("main/prod"), "whoever says no means all of it: \(file)")
+        d.change(d["main"]!); #expect(d.form?.isDecided == true && d.form?.isCareful == false); d.form?.port = "5433"; #expect(d.save() && file.contains("careful = no") && file.contains("5433"), "\(file)")
+    }
     @Test func saysWhatIsMissing() {
         defer { r.end() }; d.add(); #expect(!d.save() && d.form?.problem != nil && d.form?.place == .host); d.form?.host = "a"; #expect(d.form?.problem == nil, "gone as soon as someone does something about it"); d.form?.name = " "; #expect(!d.save() && d.form?.place == .name); d.form?.name = "a"; d.form?.port = "x"; #expect(!d.save() && d.form?.place == .port); d.form?.port = ""; #expect(d.save() && d["a"]?.port == 5432)
     }

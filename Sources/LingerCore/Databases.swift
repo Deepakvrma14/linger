@@ -10,14 +10,18 @@ public struct Database: Identifiable, Equatable, Sendable {
     public var via: String?
     /// Opens read-only and in red.
     public var isCareful: Bool
+    /// The file says that itself, one way or the other. Then the names on its server don't matter.
+    public var isDecided: Bool
     /// More for the connection, under the names Postgres uses.
     public var settings: [String: String]
     public var id: String { name }
 
     public init(name: String, host: String, port: Int = 5432, user: String? = nil, password: String? = nil, database: String? = nil, via: String? = nil, isCareful: Bool? = nil, settings: [String: String] = [:]) {
         self.name = name; self.host = host; self.port = port; self.user = user; self.password = password; self.database = database; self.via = via; self.settings = settings
-        self.isCareful = isCareful ?? Self.soundsLikeProduction(name)
+        self.isCareful = isCareful ?? Self.soundsLikeProduction(name, database); isDecided = isCareful != nil
     }
+    /// What it is called in the file, and on its server.
+    public static func soundsLikeProduction(_ name: String, _ database: String?) -> Bool { soundsLikeProduction(name) || database.map(soundsLikeProduction) ?? false }
 
     public static func soundsLikeProduction(_ name: String) -> Bool {
         let words = name.lowercased().split { !$0.isLetter }.map(String.init)
@@ -26,8 +30,8 @@ public struct Database: Identifiable, Equatable, Sendable {
 
     private var isLocal: Bool { ["localhost", "127.0.0.1", "::1"].contains(host) }
 
-    /// Another one on the same server.
-    public func on(_ other: String) -> Database { var d = self; d.name = name + "/" + other; d.database = other; return d }
+    /// Another one on the same server. It can be production, even when its server is called something else.
+    public func on(_ other: String) -> Database { var d = self; d.name = name + "/" + other; d.database = other; d.isCareful = isCareful || !isDecided && Self.soundsLikeProduction(other); return d }
 
     /// "10.0.0.5 through warehouse-dev"
     public var place: String {

@@ -141,7 +141,7 @@ extension DatabaseFile {
     public static func saving(_ d: Database, in text: String, over old: String? = nil) -> String {
         var wanted = [("host", d.host), ("port", d.port == 5432 ? nil : String(d.port)), ("user", d.user), ("password", d.password), ("database", d.database), ("via", d.via)].compactMap { k, v in v.map { (key: k, value: $0) } }
         wanted += d.settings.sorted { $0.key < $1.key }.map { ($0.key == "search_path" ? "schema" : $0.key, $0.value) }
-        if d.isCareful != Database.soundsLikeProduction(d.name) { wanted.append(("careful", d.isCareful ? "yes" : "no")) }
+        if d.isDecided { wanted.append(("careful", d.isCareful ? "yes" : "no")) }
         func line(_ key: String, _ value: String) -> String {
             let needsQuotes = value.isEmpty || value.first!.isWhitespace || value.last!.isWhitespace || "\"'“‘".contains(value.first!) || key != "password" && (value.contains(" #") || value.contains(" ;"))
             return "\(key) = " + (needsQuotes ? "\"\(value)\"" : value)
@@ -153,12 +153,12 @@ extension DatabaseFile {
         }
         // An address on one line can stay if it still says the same.
         var same = DatabaseFile(lines[block].joined(separator: "\n")).databases.first
-        same?.name = d.name; same?.via = d.via; same?.isCareful = d.isCareful
+        same?.name = d.name; same?.via = d.via; same?.isCareful = d.isCareful; same?.isDecided = d.isDecided
         var new = ["[\(d.name)]"], place: Int?, keepsAddress = false
         for raw in lines[block].dropFirst() {
             guard let (typed, key, value) = setting(raw) else { new.append(raw); continue }
             if key == "url" { if same == d { new.append(raw); keepsAddress = true } else { place = place ?? new.count }; continue }
-            guard let i = wanted.firstIndex(where: { $0.key == key }) else { if key == "careful", isYes(value) == d.isCareful { new.append(raw) } else if key == "port", value == String(d.port) { new.append(raw) }; continue }
+            guard let i = wanted.firstIndex(where: { $0.key == key }) else { if key == "port", value == String(d.port) { new.append(raw) }; continue }
             new.append(value == wanted[i].value || key == "careful" && isYes(value) == d.isCareful ? raw : line(typed, wanted[i].value)); wanted.remove(at: i)
         }
         if keepsAddress { wanted.removeAll { $0.key != "via" && $0.key != "careful" } }
