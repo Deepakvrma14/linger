@@ -31,6 +31,10 @@ private let iso = Spelling(dates: "ISO, MDY", intervals: "postgres", zone: "UTC"
         // The same when nothing is left at all.
         w.spell(as: german); w.set([(task(1), "due")], to: "05/06/2026"); w.set([(task(1), "due")], to: "01/02/2026"); #expect(w.isEmpty && w.takes(iso)); w.spell(as: iso); w.takeBackLast(); #expect(w.isEmpty, "\(w.sql)")
     }
+    /// A date that is written over whatever is in that column is a date all the same.
+    @Test func aDateWrittenOverWhateverIsThereIsADate() {
+        var w = Waiting(); w.spell(as: german); w.set([(task(1), "due")], to: "05/06/2026"); w.insist([Waiting.News(w.all[0], now: ["due": "07/08/2026"])], on: w.all, whatever: true); #expect(w.all[0].checked.isEmpty && !w.takes(iso))
+    }
     /// What was there in between, with a date in it, can't be told any more. Everything that still waits can be taken back all the same.
     @Test func everythingThatWaitsCanBeTakenBack() {
         func steps(_ body: (inout Waiting) -> Void) -> [String] { var w = Waiting(); w.spell(as: german); body(&w); var all = [w.spell(as: iso) ? w.sql : "no"]; while w.takeBackLast() { all.append(w.sql) }; return all }

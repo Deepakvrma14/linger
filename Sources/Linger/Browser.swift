@@ -429,9 +429,11 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         if jobs.first?.isSave == true { main?.stop() }
     }
 
-    private func failed(_ p: Problem, at range: NSRange? = nil, _ job: Job) {
-        if job.changing != nil { failures += 1 }
-        guard isCurrent(job) else { if job.changing != nil { unheard = p }; return }
+    /// `isNews`: false when someone has stopped it themselves.
+    private func failed(_ p: Problem, at range: NSRange? = nil, _ job: Job, isNews: Bool = true) {
+        let isNews = isNews && job.changing != nil
+        if isNews { failures += 1 }
+        guard isCurrent(job) else { if isNews { unheard = p }; return }
         if catalog == nil { phase = .failed(p.text); return }
         problem = p.wasStopped ? Problem(text: "Stopped.") : p.isTooSlow ? Self.slow(p) : p
         problemRange = range
@@ -852,13 +854,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         guard let said = chosen(isRun) else { return }
         // If nothing of what was asked about is wanted any more, this begins anew.
         let answer = question.flatMap { q in let some = Waiting.about(q.about, in: said); return some.isEmpty ? nil : (q: q, wish: some) }, wish = answer?.wish ?? said
-        if let (q, wish) = answer {
-            let wanted = Dictionary(wish.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
-            list.insist(q.news.compactMap { n in
-                guard let c = wanted[n.change.id] else { return nil }
-                let now = n.now.filter { c.kind == .gone || c[$0.key] != nil }; return now.isEmpty ? nil : Waiting.News(n.change, now: now)
-            }, on: wish, whatever: q.isWhatever)
-        } else if !isGoingOn || question != nil { list.unhear() }
+        if let (q, wish) = answer { let wanted = Set(wish.map(\.id)); list.insist(q.news.filter { wanted.contains($0.change.id) }, on: wish, whatever: q.isWhatever) } else if !isGoingOn || question != nil { list.unhear() }
         let all = list.still(wish)
         // What has been written there is what it is already.
         guard !all.isEmpty else { keepDraft(); note("It is like that already."); problem = nil; problemRange = nil; showLine(aboutChanges: true, isForced: true); return }
@@ -1018,7 +1014,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                 var e = e; e.position = at > alike + 1 ? at - (long.count - short.count) : at; range = place(e, in: s)
             }
         } else if question != nil || gone.isEmpty && news.isEmpty { remark = offer }
-        p.question = question; failed(p, at: range, job)
+        p.question = question; failed(p, at: range, job, isNews: !e.wasStopped || e.isUnknown)
         if e.isLost { changes += 1 }
         if e.isLost || !e.clashes.isEmpty { page.readAt = -1; _ = await refresh([], job) }
         guard isCurrent(job), let c, knows(c.facts, in: list.spelling), let r = page.rows.indices.first(where: { c.fits(record($0, of: c.table.id)) }) else { return }

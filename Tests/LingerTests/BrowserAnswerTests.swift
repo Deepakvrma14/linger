@@ -58,6 +58,26 @@ extension Windows.BrowserTests {
         #expect(person(name, id) == "Theirs" && b.problem?.text == "Someone has changed name in users meanwhile. It is “Theirs” now.", "there is \(person(name, id)), \(waits(b)), \(said(b))"); b.save(); await settled(r, b); #expect(person(name, id) == "Asha Rao", "\(said(b))")
     }
 
+    /// The first save was about a row that has been put back meanwhile. That is in nobody's way.
+    @Test func aSaveAboutWhatIsBackIsInNobodysWay() async {
+        let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "users"); let id = rowID(b), other = rowID(b, 1), was = column(b, "name")[0]; change(b, 0, "name", "Asha Roa")
+        await meanwhile(r, b, name, "update users set name = 'Theirs' where id = \(id)") { change(b, 0, "name", was); change(b, 1, "name", "Mine"); b.save() }
+        #expect(person(name, other) == "Mine" && person(name, id) == "Theirs" && b.unsaved == 0, "\(waits(b)), \(said(b))")
+    }
+    /// They have written in the line what the others have written meanwhile. Then it is like that already.
+    @Test func aYesToWhatIsThereAlreadySaysSo() async {
+        let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "users"); let id = rowID(b); change(b, 0, "name", "Asha Roa")
+        await meanwhile(r, b, name, "update users set name = 'Theirs' where id = \(id)") { b.sql = b.sql.replacingOccurrences(of: "Asha Roa", with: "Theirs") }; #expect(b.isAsking && b.sql.contains("Theirs"), "\(said(b))")
+        b.save(); await settled(r, b); #expect(b.unsaved == 0 && !b.isAsking && b.remark?.text == "It is like that already." && person(name, id) == "Theirs", "\(waits(b)), \(said(b))")
+    }
+    /// Return runs what stands there. They had looked for an earlier statement about that row when they were asked, and that is the answer.
+    @Test func returnRunsAnEarlierStatement() async {
+        let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "users"); let id = rowID(b), earlier = "update users set name = 'Earlier' where id = \(id)"
+        await run(r, b, earlier); _ = sql(name, "update users set name = 'Old' where id = \(id)"); await go(r, b, "users"); change(b, at(b, "\(id)"), "name", "Mine")
+        await meanwhile(r, b, name, "update users set name = 'Theirs' where id = \(id)") { while b.sql != earlier, b.earlier() != nil {} }; #expect(b.problem?.question != nil && b.isRecalled && b.sql == earlier, "\(said(b))")
+        b.run(); await settled(r, b); #expect(person(name, id) == "Earlier" && b.unsaved == 0, "\(person(name, id)), \(waits(b)), \(said(b))")
+    }
+
     // MARK: No
 
     /// The no is about the first row. What has been put right in the second one has nothing to do with it.
@@ -123,6 +143,25 @@ extension Windows.BrowserTests {
         // What they had begun to write before they changed the row isn't what they mean, also after they have looked at something else.
         b.takeBackLast(); #expect(b.sql == "delete from plain" && b.unsaved == 2); b.save(); await settled(r, b); #expect(b.unsaved == 0 && count(name, "plain") == "30" && b.sql == "delete from plain", "\(waits(b)), \(said(b))")
         change(b, 1, "name", "Mine"); while b.sql != typed, b.earlier() != nil {}; b.takeBack(); #expect(b.unsaved == 0 && b.sql == typed && b.isRecalled, "\(waits(b))")
+    }
+
+    /// "Take it back" is about all of that row. With more rows, it is about the last one of those that were asked about.
+    @Test func escTakesBackTheRowOrTheLastOne() async {
+        let name = own(Self.files + "; insert into folder values (3, 'c')"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "folder")
+        change(b, at(b, "1"), "name", "first"); change(b, at(b, "1"), "id", "9"); b.save(); await settled(r, b); #expect(b.problem?.hint?.hasSuffix("press Esc to take it back.") == true, "\(said(b))"); b.takeBackLast(); #expect(b.unsaved == 0, "\(waits(b))")
+        change(b, at(b, "1"), "id", "9"); change(b, at(b, "2"), "id", "8"); change(b, at(b, "3"), "name", "other"); b.sql = "update folder set id = 9 where id = 1;\nupdate folder set id = 8 where id = 2"; b.save(); await settled(r, b)
+        #expect(b.problem?.hint?.hasSuffix("press Esc to take the last one back.") == true, "\(said(b))"); b.takeBackLast(); #expect(b.waiting.map(\.sql) == ["update folder set id = 9 where id = 1", "update folder set name = 'other' where id = 3"], "\(waits(b))")
+    }
+    /// Something else has been begun where what waits stood. Taking back all that waits leaves it there.
+    @Test func takingBackAllLeavesWhatIsBeingWritten() async {
+        let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "users"); change(b, 0, "name", "Mine"); let text = "select * from orders where total > 100"
+        b.sql = text; b.takeBack(); #expect(b.unsaved == 0 && b.sql == text, "\(waits(b))")
+    }
+    /// After an earlier script, the line shows what waits again. A ⌘S at that very moment was meant for something else.
+    @Test func whatWaitsIsSeenAgainBeforeItIsSaved() async {
+        let name = own("insert into empty values (1, 'a'), (2, 'b')"), (r, b) = await open("dev", ["dev": name]); defer { r.end(); Browser.readingTime = 0 }; let script = "update empty set word = 'x' where id = 1;\nupdate empty set word = 'y' where id = 2"
+        await run(r, b, script); await go(r, b, "empty"); change(b, at(b, "1"), "word", "better"); while b.sql != script, b.earlier() != nil {}; Browser.readingTime = 0.7; b.run(); await settled(r, b)
+        b.save(); await settled(r, b); #expect(b.unsaved == 1 && b.problem == nil, "\(waits(b)), \(said(b))"); await r.pause(0.8); b.save(); await settled(r, b); #expect(sql(name, "select word from empty where id = 1") == "better", "\(said(b))")
     }
 
     // MARK: At random

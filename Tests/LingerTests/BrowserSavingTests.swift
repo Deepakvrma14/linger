@@ -492,6 +492,14 @@ extension Windows.BrowserTests {
         for s in ["sent", "read", "read again"] { _ = sql(name, "update offer set status = '\(s)' where id = 1"); b.save(); await settled(r, b) }; #expect(b.unsaved == 1 && count(name, "offer") == "3" && b.problem?.question == nil && b.problem != nil, "\(said(b))")
         _ = sql(name, "delete from line; update offer set status = 'signed' where id = 1"); await go(r, b, "users"); await go(r, b, "offer"); b.save(); await settled(r, b); #expect(count(name, "offer where id = 1") == "1" && b.problem?.text == "Someone has changed status meanwhile. It is “signed” now.", "\(said(b))")
     }
+    /// A row isn't there any more, and whoever saves again goes on. What they said yes to before still counts.
+    @Test func aYesCountsAfterARowIsGone() async {
+        let name = own("create table offer (id int primary key, status text); insert into offer select i, 'draft' from generate_series(1, 3) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "offer")
+        for id in ["1", "2"] { change(b, at(b, id), "status", "mine") }; for s in ["sent", "read"] { _ = sql(name, "update offer set status = '\(s)' where id = 1"); b.save(); await settled(r, b) }
+        #expect(b.problem?.text.hasPrefix("Someone keeps changing status") == true, "\(said(b))"); _ = sql(name, "update offer set status = 'read again' where id = 1; delete from offer where id = 2"); b.save(); await settled(r, b)
+        #expect(b.problem?.text == "One of these rows isn’t there any more.", "\(said(b))"); _ = sql(name, "update offer set status = 'and again' where id = 1"); b.save(); await settled(r, b)
+        #expect(sql(name, "select status from offer where id = 1") == "mine" && b.unsaved == 0, "\(said(b))")
+    }
     /// A program counts up all the time, and someone wants it to begin at 0 again. Nobody knows what was there at that moment, so there is no way back.
     @Test func aCounterCanBeSetBack() async {
         let name = own("create table visits (id int primary key, hits int); insert into visits values (1, 5000), (2, 5000), (3, 5000)"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "visits"); var said: [String] = []
@@ -525,6 +533,12 @@ extension Windows.BrowserTests {
         #expect(b.problem?.text == "Someone has changed word in 8 of these rows meanwhile." && b.problem?.hint == "Nothing has been saved. Save again to delete all 8, whatever word is by then, or press Esc to keep them. The others come after that.", "\(said(b))")
         b.save(); await settled(r, b); #expect(count(name, "notes") == "20" && b.problem?.text.hasPrefix("Someone has changed 8 of these rows meanwhile. The first ") == true, "\(said(b))"); b.save(); await settled(r, b); b.save(); await settled(r, b)
         #expect(count(name, "notes") == "12" && sql(name, "select count(*) from notes where word = 'mine'") == "8" && b.unsaved == 0, "\(said(b))")
+    }
+    /// Someone keeps changing both a row that is to go and one that is changed. It is about the one that goes first.
+    @Test func whatGoesComesFirstAlsoWhenItKeepsChanging() async {
+        let name = own("create table notes (id int primary key, word text); insert into notes select i, 'a' || i from generate_series(1, 3) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "notes")
+        change(b, at(b, "1"), "word", "mine"); b.deleteRows(at(b, "2")...at(b, "2")); for s in ["t1", "t2"] { _ = sql(name, "update notes set word = '\(s)' where id < 3"); b.save(); await settled(r, b) }
+        #expect(b.problem?.hint?.hasPrefix("Nothing has been saved. Save again to delete the row, whatever word is by then") == true, "\(said(b))")
     }
     /// Emptying a table isn't counted as deleting.
     @Test func aTriggerThatEmptiesATableIsSaid() async {

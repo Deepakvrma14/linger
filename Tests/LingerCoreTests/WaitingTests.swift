@@ -209,6 +209,22 @@ private extension Waiting {
     @Test func onlyWhatWasAskedAboutIsTakenBack() {
         var w = Waiting(); w.set(1, "name", "A"); w.set([(line(1), "plan"), (line(2), "plan")], to: "B"); w.set(3, "name", "C"); let ids = Set([w.all[0].id, w.all[1].id]); #expect(w.takeBackLast(of: ids) && w.words == "1.name=A 3.name=C", "\(w.words)"); #expect(w.takeBackLast(of: ids) && w.words == "3.name=C" && !w.takeBackLast(of: ids))
     }
+    /// Whoever begins anew is asked again. That is so for what comes back with a step back, too.
+    @Test func aYesIsForgottenEverywhere() {
+        var w = Waiting(); w.set(1, "plan", "B"); w.insist(news(w.all[0], ["plan": "gold"]), on: w.all, whatever: true); w.set(1, "plan", "C"); #expect(w.all[0].checked == ["plan"])
+        w.unhear(); w.takeBackLast(); #expect(w.words == "1.plan=B" && w.all[0].checked == ["plan"] && !w.all[0].hasHeard(of: ["plan"]), "\(w.words), \(w.all[0].checked)")
+    }
+    /// A yes is about what was going to be done. Deleting a row is something else than changing it, and another value is another decision.
+    @Test func aYesIsAboutWhatWasGoingToBeDone() {
+        var c = RowChange(users, facts, row: row(1), kind: .gone)!; c.hear(of: ["plan"], whatever: true); #expect(!c.checked.contains("plan")); c.set("plan", to: "B"); #expect(c.kind == .values && c.checked == ["plan"] && !c.hasHeard, "\(c.checked)")
+        var w = Waiting(); w.set(1, "plan", "B"); w.insist(news(w.all[0], ["plan": "new"]), on: w.all, whatever: true); #expect(w.all[0].checked.isEmpty)
+        let gone = read(w, "delete from users where id = 1").changes.first, other = read(w, "update users set plan = 'C' where id = 1").changes.first, same = read(w, "update users set plan = 'B' where id = 1").changes.first
+        #expect(gone?.checked.contains("plan") == true && gone?.hasHeard == false, "\(gone?.checked ?? [])"); #expect(other?.checked == ["plan"] && other?.hasHeard == false); #expect(same?.checked == [], "the same value as before")
+    }
+    /// Nobody knows any more what is in that column. Emptying it is a change all the same.
+    @Test func whatIsntKnownCanBeEmptied() {
+        var c = RowChange(users, facts, row: ["id": "1", "name": "Old"])!; c.set("plan", to: nil); #expect(c.values.map(\.column) == ["plan"] && !c.isEmpty)
+    }
     @Test func aRowThatIsSparedHasItsChangesAgain() {
         var w = Waiting(); w.set(1, "name", "A"); w.remove([line(1)]); w.set(2, "name", "B"); w.yield(news(w.all.first { $0.kind == .gone }!, ["plan": "gold"])); #expect(w.words == "1.name=A 2.name=B", "\(w.words)"); w.takeBackLast(); #expect(w.words == "1.name=A", "\(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast(), "it isn't going to be deleted once more")
         w.remove([line(1)]); w.remove([line(2), line(4)]); w.set(3, "name", "C"); w.spare(w.all.filter { $0.kind == .gone }); #expect(w.words == "3.name=C", "\(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast())
