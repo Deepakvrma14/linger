@@ -53,10 +53,10 @@ public enum Condition: Codable, Hashable, Sendable {
         }
     }
 
-    static func escaped(_ s: String) -> String { s.reduce(into: "") { if "\\%_".contains($1) { $0.append("\\") }; $0.append($1) } }
+    static func escaped(_ s: String) -> String { signs(of: s).reduce(into: "") { if "\\%_".contains($1) { $0.append("\\") }; $0.append($1) } }
     /// The words inside a pattern, when it only has signs for "anything" at its ends.
     fileprivate static func unescaped(_ pattern: String) -> (text: String, isOpenAtStart: Bool, isOpenAtEnd: Bool)? {
-        var out = "", rest = pattern[...], start = false, end = false
+        var out = "", rest = signs(of: pattern)[...], start = false, end = false
         if rest.first == "%" { start = true; rest.removeFirst() }
         while let c = rest.popFirst() {
             if c == "\\" { guard let next = rest.popFirst() else { return nil }; out.append(next) } else if c == "_" { return nil } else if c == "%" { guard rest.isEmpty else { return nil }; end = true } else { out.append(c) }

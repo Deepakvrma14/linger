@@ -43,7 +43,7 @@ public struct Database: Identifiable, Equatable, Sendable {
         if local != nil { e["PGHOSTADDR"] = "127.0.0.1" }
         e["PGUSER"] = user; e["PGPASSWORD"] = password; e["PGDATABASE"] = database ?? Self.always
         for (name, variable) in Self.variables { e[variable] = settings[name] }
-        func spelled(_ s: String) -> String { s.reduce(into: "") { if $1 == " " || $1 == "\\" { $0.append("\\") }; $0.append($1) } }
+        func spelled(_ s: String) -> String { signs(of: s).reduce(into: "") { if $1 == " " || $1 == "\\" { $0.append("\\") }; $0.append($1) } }
         let options = (settings["search_path"].map { ["-c search_path=\(spelled($0))"] } ?? []) + (isCareful ? ["-c default_transaction_read_only=on"] : [])
         if !options.isEmpty { e["PGOPTIONS"] = options.joined(separator: " ") }
         return e

@@ -123,10 +123,11 @@ public struct Suggester {
     /// A name as the shell wants it written. Nil for one with a key in it, such as the one that empties the line, because taking it would press that key.
     private func spelled(_ name: String, in quote: Character?) -> String? {
         guard !holdsKeys(name) else { return nil }
+        let all = signs(of: name)
         return switch quote {
-        case "'": name.contains("'") ? nil : name
-        case "\""?: name.contains { "\"$`\\!".contains($0) } ? nil : name
-        default: name.reduce(into: "") { if " \t!\"#$&'()*,;<>?[]\\^`{|}~".contains($1) { $0.append("\\") }; $0.append($1) }
+        case "'": all.contains("'") ? nil : name
+        case "\""?: all.contains { "\"$`\\!".contains($0) } ? nil : name
+        default: all.reduce(into: "") { if " \t!\"#$&'()*,;<>?[]\\^`{|}~".contains($1) { $0.append("\\") }; $0.append($1) }
         }
     }
 

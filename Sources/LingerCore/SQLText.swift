@@ -218,32 +218,34 @@ public struct SQLStatement: Sendable {
 /// A name as it has to be written. Only in quotes when it needs them.
 public func sqlName(_ name: String) -> String {
     let isPlain = !name.isEmpty && name.utf8.allSatisfy { (97...122).contains($0) || $0 == 95 || (48...57).contains($0) || $0 == 36 } && !(48...57).contains(name.utf8.first!) && name.utf8.first != 36
-    return isPlain && !SQLText.reserved.contains(name) ? name : "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    return isPlain && !SQLText.reserved.contains(name) ? name : "\"" + name.replacingOccurrences(of: "\"", with: "\"\"", options: .literal) + "\""
 }
 
 /// A text in quotes. It means the same whatever the server's setting for backslashes is.
 public func sqlText(_ text: String) -> String {
-    let body = text.replacingOccurrences(of: "'", with: "''")
-    return text.contains("\\") ? "E'" + body.replacingOccurrences(of: "\\", with: "\\\\") + "'" : "'" + body + "'"
+    let body = text.replacingOccurrences(of: "'", with: "''", options: .literal)
+    return text.utf8.contains(92) ? "E'" + body.replacingOccurrences(of: "\\", with: "\\\\", options: .literal) + "'" : "'" + body + "'"
 }
 
 /// What a quoted text or a name stands for. Nil for the forms nobody types, such as bits.
 public func unquoted(_ written: String) -> String? {
-    guard let first = written.first else { return nil }
+    // Sign by sign, the way the server reads it. A letter of Swift can have the quote in it, and an accent.
+    let all = written.unicodeScalars; func text(_ s: String.UnicodeScalarView.SubSequence) -> String { String(String.UnicodeScalarView(s)) }
+    guard let first = all.first else { return nil }
     switch first {
-    case "'", "\"": return written.count > 1 && written.last == first ? written.dropFirst().dropLast().replacingOccurrences(of: "\(first)\(first)", with: "\(first)") : nil
+    case "'", "\"": return all.count > 1 && all.last == first ? text(all.dropFirst().dropLast()).replacingOccurrences(of: "\(first)\(first)", with: "\(first)", options: .literal) : nil
     case "$":
-        guard let end = written.dropFirst().firstIndex(of: "$") else { return nil }
-        let tag = written[...end]; return written.count >= 2 * tag.count && written.hasSuffix(tag) ? String(written.dropFirst(tag.count).dropLast(tag.count)) : nil
+        guard let end = all.dropFirst().firstIndex(of: "$") else { return nil }
+        let tag = all[...end]; return all.count >= 2 * tag.count && all.suffix(tag.count).elementsEqual(tag) ? text(all.dropFirst(tag.count).dropLast(tag.count)) : nil
     case "e", "E":
-        guard written.dropFirst().first == "'", written.count > 2, written.last == "'" else { return first.isLetter && !written.contains("'") ? written.lowercased() : nil }
-        var out = "", rest = written.dropFirst(2).dropLast()
+        guard all.dropFirst().first == "'", all.count > 2, all.last == "'" else { return all.contains("'") ? nil : written.lowercased() }
+        var out = String.UnicodeScalarView(), rest = all.dropFirst(2).dropLast()
         while let c = rest.popFirst() {
             if c == "'" { if rest.first == "'" { rest.removeFirst() }; out.append("'") }
             else if c == "\\", let next = rest.popFirst() { switch next { case "n": out.append("\n"); case "t": out.append("\t"); case "r": out.append("\r"); case "b", "f", "u", "U", "x", "0"..."7": return nil; default: out.append(next) } }
             else { out.append(c) }
         }
-        return out
-    default: return written.contains("'") || written.contains("\"") ? nil : written.lowercased()
+        return String(out)
+    default: return all.contains("'") || all.contains("\"") ? nil : written.lowercased()
     }
 }

@@ -195,17 +195,17 @@ private func items(_ value: String) -> [(text: String?, isList: Bool)]? {
 
 // MARK: Taking rows along
 
-private func quotedForTables(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+private func quotedForTables(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"", options: .literal) + "\"" }
 
 /// The same as the server's own CSV: null is nothing, an empty text is two quotes.
 public func asCSV(_ names: [String]?, _ rows: [[String?]]) -> String {
-    func field(_ s: String?) -> String { guard let s else { return "" }; return s.isEmpty || s.contains(where: { "\",\n\r".contains($0) || $0 == "\r\n" }) || s.first == " " || s.last == " " ? quotedForTables(s) : s }
+    func field(_ s: String?) -> String { guard let s else { return "" }; return s.isEmpty || s.utf8.contains { [34, 44, 10, 13].contains($0) } || s.first == " " || s.last == " " ? quotedForTables(s) : s }
     return ((names.map { [$0.map { field($0) }.joined(separator: ",")] } ?? []) + rows.map { $0.map(field).joined(separator: ",") }).map { $0 + "\n" }.joined()
 }
 
 /// What Numbers, Excel and Google Sheets take from the clipboard.
 public func asTable(_ names: [String]?, _ rows: [[String?]]) -> String {
-    func field(_ s: String?) -> String { guard let s else { return "" }; return s.contains { "\t\"\n\r".contains($0) || $0 == "\r\n" } ? quotedForTables(s) : s }
+    func field(_ s: String?) -> String { guard let s else { return "" }; return s.utf8.contains { [9, 34, 10, 13].contains($0) } ? quotedForTables(s) : s }
     return ((names.map { [$0.map { field($0) }.joined(separator: "\t")] } ?? []) + rows.map { $0.map(field).joined(separator: "\t") }).joined(separator: "\n")
 }
 

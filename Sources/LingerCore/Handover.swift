@@ -26,7 +26,7 @@ public struct OwnAddress: Equatable, Sendable {
 /// A name that is safe in any shell without quotes, and still recognisable.
 public func fileNameForMachine(_ name: String) -> String {
     func clean(_ s: String, _ most: Int) -> String {
-        var r = s.reduce(into: "") { r, c in
+        var r = signs(of: s).reduce(into: "") { r, c in
             if c.isLetter || c.isNumber || "._".contains(c) { r.append(c) } else if r.last != "-" { r.append("-") }
         }.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
         while r.utf8.count > most { r.removeLast() }
@@ -39,7 +39,7 @@ public func fileNameForMachine(_ name: String) -> String {
 
 /// A path as Terminal types it for you when you drop a file. Claude knows that form too.
 public func escapedPath(_ path: String) -> String {
-    path.reduce(into: "") { if !($1.isLetter || $1.isNumber || "/._-+=:@%,".contains($1)) { $0.append("\\") }; $0.append($1) }
+    signs(of: path).reduce(into: "") { if !($1.isLetter || $1.isNumber || "/._-+=:@%,".contains($1)) { $0.append("\\") }; $0.append($1) }
 }
 
 /// Throws away the files of a folder that are older than that. Folders in it stay.
