@@ -59,6 +59,14 @@ struct ConversationTests {
     }
     @Test func endsOneThatDoesntListen() throws { let h = Heard(), t = try #require(talk("trap '' TERM; exec sleep 60", h)); usleep(100_000); t.end(); #expect(h.wait { h.hasEnded }) }
     @Test func isOverWhenNobodyHoldsIt() throws { let h = Heard(); do { _ = try #require(talk("while read -r x; do :; done", h)) }; #expect(h.wait { h.hasEnded }) }
-    @Test func alsoNoticesOneThatEndsAtOnce() throws { for _ in 0..<40 { let h = Heard(), one = Command.Conversation("/usr/bin/true", [], onLine: { _, _ in }, onEnd: { h.end() }), t = try #require(one); #expect(h.wait { h.hasEnded }); t.say("x") } }
-    @Test func aFloodDoesNoHarm() throws { let h = Heard(), t = try #require(talk("head -c 3000000 /dev/zero | tr '\\0' x; echo; echo after; read -r x", h)); #expect(h.wait { h.lines.last == "after" } && h.lines.allSatisfy { $0.utf8.count <= 70_000 }, "\(h.lines.map(\.count))"); t.end() }
+    @Test func alsoNoticesOneThatEndsAtOnce() throws { for _ in 0..<20 { let h = Heard(), one = Command.Conversation("/usr/bin/true", [], onLine: { _, _ in }, onEnd: { h.end() }), t = try #require(one); #expect(h.wait { h.hasEnded }); t.say("x") } }
+    /// About one time in a thousand, the Mac tells of an end before the program can be collected. With `LINGER_MANY=20000`, that is sure to happen.
+    @Test func noticesTheEndOfEachOfMany() throws {
+        for round in 0..<max(1, (Int(ProcessInfo.processInfo.environment["LINGER_MANY"] ?? "") ?? 200) / 50) {
+            let all = try (0..<50).map { _ in let h = Heard(); let one = Command.Conversation("/usr/bin/true", [], onLine: { _, _ in }, onEnd: { h.end() }); return (h, try #require(one)) }, isOver = all[0].0.wait { all.allSatisfy(\.0.hasEnded) }
+            #expect(isOver, "\(all.count { !$0.0.hasEnded }) of 50, in round \(round)"); if !isOver { break }
+        }
+    }
+    /// Only so much of it is kept, and one more piece can come in before a line ends.
+    @Test func aFloodDoesNoHarm() throws { let h = Heard(), t = try #require(talk("head -c 3000000 /dev/zero | tr '\\0' x; echo; echo after; read -r x", h)); #expect(h.wait { h.lines.last == "after" } && h.lines.allSatisfy { $0.utf8.count <= 2 * 65536 }, "\(h.lines.map(\.count))"); t.end() }
 }
