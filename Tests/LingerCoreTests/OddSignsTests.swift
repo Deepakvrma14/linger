@@ -10,7 +10,8 @@ import Testing
     static let names: [String] = signs.unicodeScalars.flatMap { s in ["\(s)\u{301}", "\u{d4e}\(s)", "\u{600}\(s)", "\u{110bd}\(s)", "\(s)\u{200d}", "\(s)\u{fe0f}"].map { "a\($0)b" } } + [signs, "a'\u{301}; echo no; '\u{301}b", "\u{d4e}; echo no", "\u{d4e}'; echo no; \u{d4e}'", "'\u{301}", "\u{600}'", "\\\u{301}", "\u{600}\\"]
 
     /// Written behind `printf %s`, it has to come out again just like that, and nothing else.
-    private func comesOut(_ written: String, of shell: String) -> String { Command.run(shell, (shell.hasSuffix("zsh") ? ["-f"] : []) + ["-c", "printf %s " + written]).output }
+    /// What isn't taken for a name does something, such as writing a file. In this folder, nothing can be written.
+    private func comesOut(_ written: String, of shell: String) -> String { Command.run(shell, (shell.hasSuffix("zsh") ? ["-f"] : []) + ["-c", "printf %s " + written], folder: "/var/empty").output }
     /// Many of them at once, because starting a shell takes a moment.
     private func wrong(_ names: [String], _ shell: String, _ write: (String) -> String) -> [String] {
         let out = comesOut(names.map(write).joined(separator: " @ "), of: shell)
