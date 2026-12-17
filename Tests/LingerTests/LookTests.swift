@@ -65,10 +65,12 @@ import Testing
     @Test func listingManyChatsIsCheap() throws {
         let line = { (n: Int) in #"{"type":"user","message":{"role":"user","content":"Question \#(n)"},"cwd":"/srv/app","timestamp":"2025-06-01T12:00:\#(String(format: "%02d", n % 60)).000Z"}"# + "\n" + #"{"type":"assistant","text":"\#(String(repeating: "z", count: 1500))","timestamp":"2025-06-01T12:30:00.000Z"}"# + "\n" }
         let text = (0..<100).map(line).joined(), home = TestHome(Dictionary(uniqueKeysWithValues: (0..<150).map { (".claude/projects/-srv-app/\(UUID().uuidString.lowercased()).jsonl", text + "\($0)") })); defer { home.remove() }
-        let r = Command.run("/bin/sh", ["-c", "times; " + MachineScript.chats.replacingOccurrences(of: "exec sh", with: "sh") + "; times"], environment: home.environment)
+        // When other programs need this Mac, everything takes longer. So it is compared with how long the same shell needs for counting right before that.
+        let r = Command.run("/bin/sh", ["-c", "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; times; " + MachineScript.chats.replacingOccurrences(of: "exec sh", with: "sh") + "; times"], environment: home.environment)
         #expect(MachineChats(r.output, machine: "vm").chats.count == 150, "\(r.errors)")
-        let spent = r.output.split(separator: "\n").last.map(String.init) ?? "", seconds = spent.split(whereSeparator: { " ms".contains($0) }).compactMap { Double($0) }
-        #expect(seconds.count == 4 && seconds[0] * 60 + seconds[1] + seconds[2] * 60 + seconds[3] < 1.5, "\(spent)")
+        let times = r.output.matches(of: /(?m)^(\d+)m([\d.]+)s (\d+)m([\d.]+)s$/).map { (m) -> Double in let own = Double(m.1)! * 60 + Double(m.2)!, system = Double(m.3)! * 60 + Double(m.4)!; return own + system }
+        try #require(times.count == 4, "\(times)"); let counting = times[0], listing = times[2] - times[0] + times[3] - times[1]
+        #expect(listing < counting * 3, "listing takes \(listing) s, counting \(counting) s")
     }
 
     @Test func learnsWhatAMachineCanDo() {
