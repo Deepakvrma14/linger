@@ -176,8 +176,8 @@ public struct Waiting: Equatable, Sendable {
         return Set(wish.map(\.id).enumerated().filter { n, id in places[id].map { i in made[i].kind != .gone && (made[i].kind != wish[n].kind || wish[n].values.contains { made[i][$0.column] == nil }) } ?? true }.map(\.element))
     }
 
-    /// These have been saved. `stored`: the rows as they are now. `until`: the last step that was in it, 0 when it was something else. What was done since goes on waiting.
-    public mutating func saved(_ done: [RowChange], _ stored: [[String: String?]], until: Int) {
+    /// These have been saved. `stored`: the rows as they are now. `until`: the last step that was in it, 0 when it was something else. What was done since goes on waiting. `later`: what someone has written about them meanwhile, as one more step.
+    public mutating func saved(_ done: [RowChange], _ stored: [[String: String?]], until: Int, later: [RowChange] = []) {
         let saved = Dictionary(zip(done, stored).map { ($0.id, (change: $0, row: $1)) }, uniquingKeysWith: { $1 }); var seen: Set<RowChange.ID> = []
         made = Self.left(of: made, after: done, stored)
         for i in steps.indices.reversed() {
@@ -190,6 +190,7 @@ public struct Waiting: Equatable, Sendable {
             }
         }
         steps.removeAll(where: \.parts.isEmpty)
+        take(Self.left(of: later, after: done, stored), adds: true)
     }
     /// What is left of a wish once these have been saved. It is about the rows as they are then.
     public static func left(of wish: [RowChange], after done: [RowChange], _ stored: [[String: String?]]) -> [RowChange] {
@@ -250,12 +251,12 @@ public struct Waiting: Equatable, Sendable {
         }
         return r
     }
-    /// What has been read like that, as one step. Whatever isn't in it goes on waiting as it was.
-    public mutating func take(_ changes: [RowChange]) {
+    /// What has been read like that, as one step. Whatever isn't in it goes on waiting as it was. `adds`: also what doesn't wait here any more.
+    public mutating func take(_ changes: [RowChange], adds: Bool = false) {
         let places = places
         make { all in
             for c in changes {
-                guard let i = places[c.id] else { continue }
+                guard let i = places[c.id] else { if adds { all.append(c) }; continue }
                 guard c.kind == .values else { if !all[i].isLike(c) { all[i] = c }; continue }
                 for v in c.values { all[i].set(v.column, to: v.value) }
             }

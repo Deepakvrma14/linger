@@ -104,6 +104,30 @@ private extension Waiting {
         w.saved([back], [row(1)], until: 0); #expect(w.words == "1.name=A2 1.plan=B" && w.base(1, "name") == "Old", "\(w.words)"); w.takeBackLast(); #expect(w.words == "1.name=A2"); w.takeBackLast(); #expect(w.isEmpty)
     }
 
+    /// Someone has put it right in the line while it was being saved. What they mean is what stands there, whatever that was before.
+    @Test func whatIsPutRightMeanwhileComesAfterIt() {
+        var w = Waiting(); w.set(1, "name", "A"); w.set(2, "name", "B"); let wish = w.all, until = w.last, now = [row(1, name: "A"), row(2, name: "B")]
+        func after(_ text: String) -> Waiting { var c = w; c.saved(wish, now, until: until, later: read(c, text).changes); return c }
+        var c = after(w.sql.replacingOccurrences(of: "'A'", with: "'A2'")); #expect(c.words == "1.name=A2" && c.base(1, "name") == "A", "\(c.words)"); c.takeBackLast(); #expect(c.isEmpty && !c.takeBackLast())
+        c = after(w.sql.replacingOccurrences(of: "'A'", with: "'Old'")); #expect(c.words == "1.name=Old" && c.base(1, "name") == "A", "back to what it was before: \(c.words)"); c = after(w.sql); #expect(c.isEmpty && !c.takeBackLast(), "\(c.words)")
+        // Only one of them is being saved, and the other one still waits.
+        c = w; c.saved([wish[0]], [now[0]], until: until, later: read(c, w.sql.replacingOccurrences(of: "'A'", with: "'A2'").replacingOccurrences(of: "'B'", with: "'B2'")).changes); #expect(c.words == "2.name=B2 1.name=A2" || c.words == "1.name=A2 2.name=B2", "\(c.words)"); c.takeBackLast(); #expect(c.words == "2.name=B", "\(c.words)")
+        // A row that is gone can't be changed any more.
+        c = Waiting(); c.remove([line(1)]); let gone = c.all; c.saved(gone, [row(1)], until: c.last, later: read(c, "update users set name = 'A' where id = 1").changes); #expect(c.isEmpty, "\(c.words)")
+    }
+    /// The new row is there by then.
+    @Test func aCopyPutRightMeanwhileIsAChangeToTheNewRow() {
+        var standard = column("plan"); standard.standard = "'free'::text"; let f = TableFacts(columns: [column("id", required: true), column("name"), standard, column("note")], primaryKey: ["id"])
+        var w = Waiting(); w.add(RowChange(users, f, row: ["name": "a", "plan": "pro", "note": "n"], kind: .new)!); let wish = w.all, until = w.last, now = [row(8, name: "a", plan: "pro", note: "n")]
+        func after(_ text: String) -> [String] { var c = w; c.saved(wish, now, until: until, later: read(c, text).changes); let all = c.all.map(\.sql); c.takeBackLast(); #expect(c.isEmpty); return all }
+        #expect(after(w.sql) == [] && after("insert into users (note, name, plan) values ('n', 'b', 'gold')") == ["update users set name = 'b', plan = 'gold' where id = 8"])
+        #expect(after("insert into users (name) values ('a')") == ["update users set note = null where id = 8"], "what the server would have filled in isn't known here, so it stays")
+        // Taken over before it was saved, because something else was changed as well.
+        var c = w; c.take(read(c, "insert into users (name, plan, note) values ('b', 'pro', 'n')").changes); c.set(1, "name", "A"); c.saved(wish, now, until: until); #expect(c.all.map(\.sql) == ["update users set name = 'b' where id = 8", "update users set name = 'A' where id = 1"], "\(c.all.map(\.sql))")
+        c.takeBackLast(); #expect(c.all.map(\.sql) == ["update users set name = 'b' where id = 8"]); c.takeBackLast(); #expect(c.isEmpty && !c.takeBackLast())
+        #expect(Waiting.left(of: read(w, "insert into users (name, plan, note) values ('b', 'pro', 'n')").changes, after: wish, now).map(\.sql) == ["update users set name = 'b' where id = 8"])
+    }
+
     // MARK: What someone else has done
 
     private func news(_ c: RowChange, _ now: [String: String?]) -> [Waiting.News] { [Waiting.News(c, now: now)] }

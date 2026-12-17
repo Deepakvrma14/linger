@@ -64,10 +64,18 @@ final class SQLTextView: KeyTextView {
         let font = NSFont.monospacedSystemFont(ofSize: model.settings.usableFontSize - 0.5, weight: .regular)
         if text.font != font { text.font = font; height = 0 }
         if text.string != sql {
+            let at = browser?.keepsCursor == true ? Self.place(text.selectedRange().location, text.string as NSString, sql as NSString) : (sql as NSString).length
             isSetting = true; text.string = sql; isSetting = false; text.undoManager?.removeAllActions(withTarget: text.textStorage as Any)
-            text.setSelectedRange(NSRange(location: (sql as NSString).length, length: 0)); hideList()
+            text.setSelectedRange(NSRange(location: at, length: 0)); hideList()
         }
+        browser?.keepsCursor = false
         paint(); measure()
+    }
+
+    /// The same place in another text: behind the same signs, as many of them as there are.
+    private static func place(_ at: Int, _ old: NSString, _ new: NSString) -> Int {
+        for n in stride(from: min(at, 60), to: 0, by: -1) { let r = new.range(of: old.substring(with: NSRange(location: at - n, length: n)), options: .literal); if r.location != NSNotFound { return r.upperBound } }
+        return new.length
     }
 
     // MARK: Colours
@@ -156,7 +164,7 @@ final class SQLTextView: KeyTextView {
             if isOpen { hideList() } else if b.isBusy { b.stop() } else if b.isAsking || b.isDraft || b.showsChanges {
                 // As long as there is more to take back, the keyboard stays.
                 let isWritten = b.isDraft; b.takeBackLast()
-                if isWritten || !b.showsChanges, b.page.look != nil || !b.page.rows.isEmpty { onLeave() }
+                if isWritten || !b.showsChanges, !b.isDraft, b.page.look != nil || !b.page.rows.isEmpty { onLeave() }
             } else { onLeave() }
             return true
         case #selector(moveDown(_:)):
@@ -204,9 +212,9 @@ final class SQLTextView: KeyTextView {
     private func showHistory() {
         guard let b = browser else { return }
         let menu = NSMenu(), all = b.history
-        menu.items = all.isEmpty ? [NSMenuItem(title: "Nothing typed yet", action: nil, keyEquivalent: "")] : all.prefix(30).map { h in
+        menu.items = all.isEmpty ? [NSMenuItem(title: "Nothing typed yet", action: nil, keyEquivalent: "")] : all.prefix(30).enumerated().map { i, h in
             let line = h.text.split(whereSeparator: \.isNewline).joined(separator: " ")
-            return MenuAction(line.count > 90 ? line.prefix(89) + "…" : line) { [weak self] in b.sql = h.text; if let self { window?.makeFirstResponder(text) } }
+            return MenuAction(line.count > 90 ? line.prefix(89) + "…" : line) { [weak self] in b.recall(i); if let self { window?.makeFirstResponder(text) } }
         }
         menu.popUp(positioning: nil, at: NSPoint(x: bounds.width - 30, y: bounds.height + 4), in: self)
     }

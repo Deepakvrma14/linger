@@ -97,11 +97,12 @@ import SwiftUI
     /// Return in the line. What someone is still writing in a cell waits from then on, and what they see in the line is still what is run.
     private func finishEditing() {
         guard let b = browser, grid.editor != nil else { return }
-        let line = b.savesFromLine ? nil : b.sql; grid.finishEditing(); if let line, b.sql != line { b.sql = line }
+        let line = b.savesFromLine && !b.isRecalled ? nil : b.sql; grid.finishEditing(); if let line, b.sql != line { b.sql = line }
     }
     /// What someone is still writing in a cell counts.
     func saveChanges() { grid.finishEditing(); browser?.save() }
-    var hasChanges: Bool { browser?.waiting.isEmpty == false || grid.editor != nil }
+    /// Something can be saved, or someone can be told why nothing is.
+    var hasChanges: Bool { browser?.waiting.isEmpty == false || browser?.isDraft == true || grid.editor != nil }
     private func edit(_ column: String) { guard let p = browser?.page, let r = p.cursor?.row, let c = p.columns.firstIndex(where: { $0.name == column }) else { return }; grid.choose(GridPlace(row: r, column: c)); window?.makeFirstResponder(grid.rows); DispatchQueue.main.async { self.grid.edit() } }
     /// What the keyboard is in belongs to the database.
     var hasFocus: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) == true }

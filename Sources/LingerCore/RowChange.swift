@@ -64,11 +64,21 @@ public struct RowChange: Equatable, Sendable {
     }
     /// What is left of it once another change to the same row has been saved. `stored`: the row as it is by now.
     func after(_ saved: RowChange, _ stored: [String: String?]) -> RowChange? {
+        if saved.kind == .new, kind == .new { return since(saved, stored) }
         guard saved.kind == .values else { return nil }
         var new = self
         // What has just been written is known, and what isn't changed here doesn't matter. Anything else can be the work of someone else, and that has to be noticed when its turn comes.
         for (n, v) in stored where saved[n] != nil || kind == .values && self[n] == nil { new.row[n] = v }
         for v in values { if let s = saved[v.column] { if same(s, v.value) { new.leave(v.column) } else { new.set(v.column, to: v.value) } } }
+        return new.isEmpty ? nil : new
+    }
+    /// The new row is there by now, and this has been written differently since. Something left out since stays when the table would have filled it in by itself, because nobody here knows with what.
+    private func since(_ saved: RowChange, _ stored: [String: String?]) -> RowChange? {
+        guard var new = RowChange(table, facts, row: stored) else { return nil }
+        for c in facts.columns where !c.isGenerated {
+            let sent = saved.row[c.name]
+            if let mine = row[c.name] { if !(sent.map { same($0, mine) } ?? false) { new.set(c.name, to: mine) } } else if sent != nil, c.standard == nil, !c.isRequired { new.set(c.name, to: nil) }
+        }
         return new.isEmpty ? nil : new
     }
     /// What of it wasn't in there.

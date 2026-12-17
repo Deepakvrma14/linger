@@ -110,7 +110,8 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         didSet {
             guard sql != oldValue else { return }
             if problem != nil { problem = nil; problemRange = nil }
-            if !isRecalling { recalled = nil }
+            // Someone goes on from there. What they had begun before can be found with ↑, too.
+            if !isRecalling, isRecalled { recalled = nil; if let b = beforeRecall { remember(b) } }
         }
     }
     /// Everything that has been changed and isn't saved, in whatever table. The rows on screen only show it, and the line can say it.
@@ -174,7 +175,8 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     @ObservationIgnored private var stopsSaving = false
     @ObservationIgnored private var recalled: Int?
     @ObservationIgnored private var isRecalling = false
-    @ObservationIgnored private var beforeRecall = ""
+    /// What someone had begun to write before that, if anything.
+    @ObservationIgnored private var beforeRecall: String?
     @ObservationIgnored private var referenceTurn = 0
     /// What to show once it is open.
     @ObservationIgnored private var wanted: Look?
@@ -222,13 +224,16 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     private var own: String { isAboutChanges ? asked : page.sql }
     /// Someone has written something in the line.
     var isDraft: Bool { line != own }
+    /// The line has been put in order while someone was writing in it, so the cursor belongs to the word it was at.
+    @ObservationIgnored var keepsCursor = false
     /// The line says what waits, and nobody has written in it.
     var showsChanges: Bool { isAboutChanges && line == asked }
-    /// What waits, as someone has written it differently in the line. Nil when something else stands there, too, or nothing.
-    private var edited: [RowChange]? {
-        guard isAboutChanges, isDraft else { return nil }
-        let r = list.read(SQLText(sql).statements); return r.typed.isEmpty && !r.changes.isEmpty ? r.changes : nil
+    /// What waits, as someone has written it differently here. Nil when there is something else in it, too, or nothing.
+    private func changes(in text: String?) -> [RowChange]? {
+        guard isAboutChanges, let text, text.trimmingCharacters(in: .whitespacesAndNewlines) != asked else { return nil }
+        let r = list.read(SQLText(text).statements); return r.typed.isEmpty && !r.changes.isEmpty ? r.changes : nil
     }
+    private var edited: [RowChange]? { changes(in: sql) }
     /// Return in the line saves what stands there.
     var savesFromLine: Bool { showsChanges || edited != nil }
     var canGoBack: Bool { !back.isEmpty }
@@ -499,18 +504,17 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     private func enter(_ p: Page, _ job: Job, isTyped: Bool = false) {
         onLeave()
         // Someone has gone on writing while this was on its way.
-        let written = isDraft && sql != job.line ? sql : nil, isAbout = isAboutChanges
-        if written == nil { leaveLine(); if !isTyped { onShow(job.start) } }
-        defer { if let written { sql = written; isAboutChanges = isAbout && !list.isEmpty } }
+        let isWriting = isDraft && sql != job.line
+        if !isWriting { leaveLine(); if !isTyped { onShow(job.start) } }
         // The same thing again is no step of its own.
         if page.sql != p.sql, !page.sql.isEmpty || !back.isEmpty { back.append(page); forward = []; if back.count > 30 { back.removeFirst() } } else { p.scroll = page.scroll; p.widths = page.widths }
         if page.look?.table == p.look?.table, p.look != nil { p.widths = page.widths; p.scroll.x = page.scroll.x; p.showsStructure = p.showsStructure || page.showsStructure && page.sql == p.sql }
-        shown(p)
+        shown(p, keepsLine: isWriting)
         if let look = p.look { model.databases.remember(name) { m in m.last = look; m.recent.removeAll { $0 == look.table }; m.recent.insert(look.table, at: 0); m.recent = Array(m.recent.prefix(12)) } }
     }
-    private func shown(_ p: Page) {
+    private func shown(_ p: Page, keepsLine: Bool = false) {
         page.onCursor = {}; page = p; p.onCursor = { [weak self] in self?.findReferences() }
-        showLine(aboutChanges: false, isForced: true); problem = nil; problemRange = nil; findReferences()
+        showLine(aboutChanges: false, isForced: !keepsLine); problem = nil; problemRange = nil; findReferences()
     }
     /// What is in the database at a glance.
     func showOverview() { if !page.sql.isEmpty { step(to: Page("")) { back.append($0); forward = [] } } }
@@ -715,7 +719,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     }
     /// `isWritten`: someone wants to go on with it in the line. What else stands there has to make room.
     private func change(isWritten: Bool = false, _ body: (inout Waiting) -> Void) {
-        let before = list; var isForced = isWritten
+        leaveHistory(); let before = list; var isForced = isWritten
         // What someone has written differently in the line counts, too. Anything else they have begun there stays.
         if let all = edited { list.take(all); isForced = true } else if isWritten { keepDraft() }
         body(&list)
@@ -733,7 +737,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         mark()
     }
     /// Something else is going to stand in the line. What has been written differently about what waits goes on waiting like that, and everything else can be found with ↑.
-    private func leaveLine() { if let all = edited { list.take(all) } else { keepDraft() } }
+    private func leaveLine() { leaveHistory(); if let all = edited { list.take(all) } else { keepDraft() } }
 
     /// Goes through the rows on screen that these are about, as far as it is certain which ones those are.
     private func each(_ all: [RowChange], _ body: (_ row: Int, _ change: RowChange, _ columns: [(at: Int, name: String)]) -> Void) {
@@ -804,30 +808,38 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             }
         }
         problem = nil; problemRange = nil
+        if question == nil, isRecalled, beforeRecall != nil { leaveHistory(); return }
         if question == nil, isDraft { keepDraft(); showLine(aboutChanges: isAboutChanges || waiting.contains { here.contains($0.table.id) }, isForced: true); return }
         guard question != nil ? list.takeBackLast() : list.takeBackLast(in: here) else { return }
         showLine(aboutChanges: waiting.contains { here.contains($0.table.id) }, isForced: isAboutChanges)
     }
 
-    /// Saves everything that waits, or of that what the line says: all of it, or nothing. When something has been asked, this is the yes.
-    func save() {
-        guard !list.isEmpty else { return }
+    /// Saves everything that waits, or of that what the line says: all of it, or nothing. When something has been asked, this is the yes, and it is about what was asked.
+    /// `isRun`: someone has pressed Return on what stands there.
+    func save(isRun: Bool = false) {
+        guard !list.isEmpty else { if isDraft, !line.isEmpty { problem = Problem(text: "Nothing is waiting to be saved.", hint: "Press Return to run what stands here."); problemRange = nil }; return }
         let question = problem?.question.flatMap { $0.isBack ? nil : $0 }
-        guard question == nil || hasBeenRead else { return }
-        guard let wish = chosen() else { problem = Problem(text: "This can’t be saved as it is written here.", hint: "Press Return to run it, or Esc to go back to what waits."); problemRange = nil; return }
+        guard question == nil || hasBeenRead, Date().timeIntervalSince(restAt) >= Self.readingTime, let wish = question.map({ list.still($0.about) }) ?? chosen(isRun) else { return }
         // What has been written there is what it is already.
         guard !wish.isEmpty else { keepDraft(); note("It is like that already."); problem = nil; problemRange = nil; showLine(aboutChanges: true, isForced: true); return }
         if let q = question { list.insist(q.news) }
         keep(list.still(wish), known: question.flatMap { $0.about == wish ? $0.along : nil } ?? [])
     }
-    /// What the line says about what waits, and everything when it doesn't say anything about that. Nil when there is something else mixed into it.
-    private func chosen() -> [RowChange]? {
+    /// What the line says about what waits, and everything when it isn't about that. Nil when it can't be saved like that, and then it says why.
+    private func chosen(_ isRun: Bool) -> [RowChange]? {
         guard isAboutChanges, isDraft else { return list.all }
-        let r = list.read(SQLText(sql).statements)
-        if r.isEmpty { showLine(aboutChanges: true, isForced: true); return list.all }
+        func no(_ text: String, _ hint: String) -> [RowChange]? { problem = Problem(text: text, hint: hint); problemRange = nil; return nil }
+        let text = SQLText(sql), r = list.read(text.statements)
+        if r.isEmpty {
+            if text.tokens.contains(where: { $0.kind == .comment }) { return no("All of this is commented out, so nothing has been saved.", "Everything goes on waiting. Press Esc to go back to it.") }
+            // Someone has emptied it. Before all of it is saved, they see what that is.
+            showLine(aboutChanges: true, isForced: true); note("This is what waits. Save again to save it."); restAt = Date(); return nil
+        }
         // It isn't about them any more, so it stays there. Unless it changes something else: it can have been made of one of them, and then that one isn't what is meant.
         if r.changes.isEmpty, r.typed.allSatisfy({ $0.instead == nil && $0.statement.purpose == .reads }) { isAboutChanges = false; return list.all }
-        guard r.typed.isEmpty else { return nil }
+        // It was typed some time ago, and someone is only looking at it.
+        if isRecalled, !isRun { return no("An earlier statement stands here, and not what waits.", "Press Return to run it, or Esc to go back to what waits.") }
+        guard r.typed.isEmpty else { return no("This can’t be saved as it is written here.", "Press Return to run it, or Esc to go back to what waits.") }
         list.take(r.changes); let wish = list.still(r.changes)
         guard wish.count == list.all.count, wish.reduce(0, { $0 + $1.count }) == list.count else { return wish }
         // It says all of it, so it can stand there in order.
@@ -853,6 +865,12 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             guard isBack || failures == before else { return }
             var all = isBack ? wish : job.isUnwanted ? [] : list.still(job.wish), answers: [Postgres.Answer] = [], tries = 0
             guard !all.isEmpty else { _ = await refresh([], job); return }
+            // What someone has put right in the line while this was going on comes after it. Then all of that is about what waits, so the line can say what is left of it.
+            var isPutRight = false
+            @MainActor func saved(_ done: [RowChange], _ stored: [[String: String?]]) {
+                let later = isBack || sql == job.line ? nil : changes(in: isRecalled ? beforeRecall : sql)
+                list.saved(done, stored, until: until, later: later ?? []); if later != nil { if isRecalled { beforeRecall = nil } else { isPutRight = true } }
+            }
             while !all.isEmpty {
                 let now = all, edits = now.map(Self.edit), isUnfinished = now.contains { $0.facts.hasTriggers }
                 do throws(Problem) {
@@ -875,7 +893,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                     }
                     if !isDone.isEmpty {
                         let done = isDone.sorted().map { now[$0] }
-                        list.saved(done, done.map { c in Dictionary(c.values.map { ($0.column, $0.value) }, uniquingKeysWith: { $1 }) }, until: until); all = all.indices.filter { !isDone.contains($0) }.map { all[$0] }
+                        saved(done, done.map { c in Dictionary(c.values.map { ($0.column, $0.value) }, uniquingKeysWith: { $1 }) }); all = all.indices.filter { !isDone.contains($0) }.map { all[$0] }
                     }
                     // Whoever goes on with such a row sees what is in it now.
                     if !heard.isEmpty { follow(heard.map(\.change), heard.map(\.row)) }
@@ -885,10 +903,10 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             }
             changes += 1
             let stored = zip(all, answers).map { c, a in c.row.merging(a.first) { $1 } }, ways = isBack ? [] : zip(all, stored).compactMap { $0.reverse(stored: $1) }, isSaid = !isBack && isAboutChanges && sql == job.line
-            list.saved(all, stored, until: until); follow(all, stored)
+            saved(all, stored); follow(all, stored)
             for j in jobs where j !== job { j.wish = Waiting.left(of: j.wish, after: all, stored) }
             remark = all.isEmpty ? Remark(text: "It is like that already.") : Remark(text: Self.words(all) + Self.words(answers.last?.along ?? [], with: all), button: ways.count == all.count && !isBack ? "Put Back" : nil, action: .putBack(ways.reversed()))
-            let here = tables; showLine(aboutChanges: isAboutChanges && waiting.contains { here.contains($0.table.id) }, isForced: isSaid)
+            let here = tables; keepsCursor = isPutRight; showLine(aboutChanges: isPutRight || isAboutChanges && waiting.contains { here.contains($0.table.id) }, isForced: isSaid || isPutRight)
             if isCurrent(job), !isDraft { onShow(job.start) }
             if let why = await refresh([], job) { remark?.text += ". The rows here couldn’t be loaded again: \(why)" }
         }
@@ -1028,7 +1046,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     func run() {
         let text = line
         if text.isEmpty { showLine(aboutChanges: false, isForced: true); return }
-        if savesFromLine { if Date().timeIntervalSince(restAt) >= Self.readingTime { save() }; return }
+        if savesFromLine { save(isRun: true); return }
         if text.hasPrefix("\\") { runShort(text); return }
         // Among what waits, only what can't be saved is run. The rest goes on waiting.
         let read = isAboutChanges ? list.read(SQLText(sql).statements).typed : SQLText(sql).statements.map { Waiting.Reading.Typed($0) }, all = read.map(\.statement), risks = all.compactMap(\.risk)
@@ -1046,7 +1064,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     }
     private var readOnly: String { "\(name) is read-only here." }
     private func confirm(_ why: String, _ all: [Waiting.Reading.Typed]) { model.ask("Run this on “\(name)”?", why, "Run", true) { [weak self] in if $0 { self?.perform(all.map(\.statement), instead: all.map(\.instead)) } } }
-    /// When a statement among what waits had been run, and the line began to show the rest. A second Return right after it was meant for the first one.
+    /// When the line began to show what waits by itself, because something among that had been run, or because it was empty. Pressing the same key again right after that was meant for what stood there before.
     @ObservationIgnored private var restAt = Date.distantPast
 
     /// psql's short commands, as far as there is something to see for them here.
@@ -1204,18 +1222,22 @@ struct BrowserMemory: Codable, Equatable, Sendable {
 
     // MARK: What was typed before
 
-    private func keepDraft() { if isDraft, !line.isEmpty { remember(line) } }
+    /// What has been written there, and not only been looked at.
+    private func keepDraft() { leaveHistory(); if isDraft, !line.isEmpty { remember(line) } }
     private func remember(_ text: String) { model.databases.remember(entry) { m in m.history.removeAll { $0.text == text }; m.history.insert(.init(text: text, at: Date()), at: 0); m.history = Array(m.history.prefix(400)) } }
     var isRecalled: Bool { recalled != nil }
     /// The statement before this one, as ↑ does it in a terminal.
-    @discardableResult func earlier() -> String? { recall(1) }
-    @discardableResult func later() -> String? { recall(-1) }
-    private func recall(_ step: Int) -> String? {
-        let all = model.databases.memory(entry).history, i = (recalled ?? -1) + step
-        guard i < all.count, i >= -1, recalled != nil || step > 0 else { return nil }
-        if recalled == nil { beforeRecall = sql }
+    @discardableResult func earlier() -> String? { recall((recalled ?? -1) + 1) }
+    @discardableResult func later() -> String? { recalled.flatMap { recall($0 - 1) } }
+    /// The one at this place in the history, which is only looked at until someone goes on from there. -1: what stood there before.
+    @discardableResult func recall(_ i: Int) -> String? {
+        let all = model.databases.memory(entry).history
+        guard i < all.count, i >= 0 || isRecalled else { return nil }
+        if !isRecalled { beforeRecall = isDraft ? sql : nil }
         isRecalling = true; defer { isRecalling = false }
-        recalled = i < 0 ? nil : i; sql = i < 0 ? beforeRecall : all[i].text
+        recalled = i < 0 ? nil : i; sql = i < 0 ? beforeRecall ?? own : all[i].text
         return i < 0 ? nil : sql
     }
+    /// Whoever goes on with something else has only looked. What stood there before that counts.
+    private func leaveHistory() { recall(-1) }
 }
