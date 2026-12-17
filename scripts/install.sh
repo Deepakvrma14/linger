@@ -10,7 +10,7 @@ if [[ -e /Applications/Linger.app && ! -w /Applications/Linger.app/Contents ]]; 
 fi
 pkill -x Linger || true
 for i in {1..50}; do pgrep -qx Linger || break; sleep 0.1; done
-if pgrep -qx Linger; then echo "Linger is still open. Quit it and try again."; exit 1; fi
+if pgrep -qx Linger; then echo "Linger is still open. Maybe it asks about changes in a database that aren't saved. Quit it and try again."; exit 1; fi
 rm -rf /Applications/Linger.app
 ditto .build/Linger.app /Applications/Linger.app
 open /Applications/Linger.app

@@ -44,12 +44,19 @@ import SwiftUI
         watchNumbers(); watchForEnd()
     }
 
+    /// Whether a signal ends it without a question. What isn't saved in a database is worth one, but whoever says it twice means it.
+    func endsAtOnce() -> Bool {
+        defer { signalledAt = Date() }
+        if Date().timeIntervalSince(signalledAt) < 5 { return true }
+        model?.databases.finishWriting(); return model?.databases.unfinished.isEmpty != false
+    }
+    private var signalledAt = Date.distantPast
     /// An installer, or the Mac itself, ends programs with a signal. It counts as Quit, so everything is saved.
     private func watchForEnd() {
         for number in [SIGTERM, SIGHUP, SIGINT] {
             signal(number) { _ in }   // Not SIG_IGN, which the shells would inherit.
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { [weak self] in self?.isEnding = true; NSApp.terminate(nil) }
+            source.setEventHandler { [weak self] in if let self { isEnding = isEnding || endsAtOnce() }; NSApp.terminate(nil) }
             source.resume(); watchers.append(source)
         }
     }

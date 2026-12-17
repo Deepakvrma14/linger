@@ -1,6 +1,8 @@
 #!/bin/sh
 # Quits a copy that is running, so the new one can take its place. The terminals keep running.
+# When something in a database isn't saved, it asks about that instead. Then nothing is replaced.
 /usr/bin/pkill -x Linger
 n=0
 while /usr/bin/pgrep -qx Linger && [ $n -lt 50 ]; do /bin/sleep 0.1; n=$((n + 1)); done
+/usr/bin/pgrep -qx Linger && exit 1
 exit 0
