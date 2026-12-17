@@ -5,18 +5,24 @@ import Network
 /// Everything that goes to machines: connections, side jobs over them, and the helper.
 @MainActor final class Machines {
     private unowned let model: Model
-    /// From your SSH settings, the most used first.
-    private(set) var known: [Machine] = []
+    /// What is known about those in your SSH settings.
+    private let file: JSONFile<MachineMemory>
+    private var memory: MachineMemory
+    private lazy var watch = FileWatch { [weak self] in self?.refresh() }
+    private let reading = DispatchQueue(label: "linger.machines", qos: .userInitiated)
     private let monitor = NWPathMonitor()
     private var wasOnline = true, updating: Set<String> = []
     static let testConfig = ProcessInfo.processInfo.environment["LINGER_SSH_CONFIG"]
     private var configPath: String { Self.testConfig ?? model.home + "/.ssh/config" }
     var socketFolder: String { model.folders.dot.appendingPathComponent("ssh").path }
 
-    init(model: Model) { self.model = model }
+    init(model: Model) {
+        self.model = model
+        file = JSONFile(model.folders.support.appendingPathComponent("machines.json"), empty: MachineMemory()); memory = file.load()
+    }
 
     func start() {
-        refresh()
+        model.showsAllMachines = memory.showsAll; refresh()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.look() } }
         monitor.pathUpdateHandler = { [weak self] path in
             let isOnline = path.status == .satisfied
@@ -25,17 +31,29 @@ import Network
         monitor.start(queue: .global(qos: .utility))
     }
 
-    /// Reads the names again. Cheap enough to do whenever the app comes to the front.
-    func refresh() {
-        let path = configPath, home = model.home
-        DispatchQueue.global(qos: .utility).async {
-            let all = SSHConfig.machines(at: path, home: home)
+    /// Reads the names again. That happens by itself when something changes in the files they stand in, and whenever the app comes to the front.
+    func refresh(_ then: (@MainActor @Sendable () -> Void)? = nil) {
+        let path = configPath, home = model.home, memory = memory
+        reading.async {
+            let r = SSHConfig.read(path, home: home), names = r.machines.map(\.name)
             let history = (try? Data(contentsOf: URL(fileURLWithPath: home + "/.zsh_history"))).map { String(decoding: $0, as: UTF8.self).split(separator: "\n").map(String.init) } ?? []
-            let order = rankMachines(all.map(\.name), history: history)
-            let sorted = order.compactMap { name in all.first { $0.name == name } }
-            DispatchQueue.main.async { MainActor.assumeIsolated { [weak self] in if let self, self.known != sorted { self.known = sorted; self.model.machineNames = order } } }
+            var m = memory; m.look(at: names); let order = m.order(names, history: history)
+            DispatchQueue.main.async { MainActor.assumeIsolated { [weak self] in self?.found(names, order, r.places); then?() } }
         }
     }
+    private func found(_ names: [String], _ order: [String], _ places: [String]) {
+        let mayBeOld = watch.look(at: places); defer { if mayBeOld { refresh() } }
+        remember { $0.look(at: names) }
+        let new = Set(names.filter { memory.new[$0] != nil })
+        if model.machineNames != order { model.machineNames = order }; if model.newMachines != new { model.newMachines = new }
+    }
+    private func remember(_ body: (inout MachineMemory) -> Void) { let old = memory; body(&memory); if memory != old { try? file.save(memory) } }
+    /// It isn't new any more, and it counts as used.
+    func opened(_ name: String) { remember { $0.open(name) }; refresh() }
+    func showAll(_ isOn: Bool) { remember { $0.showsAll = isOn }; model.showsAllMachines = isOn }
+    /// Whoever asks for this is looking for a machine. A few new ones are at the top, and any other is somewhere among all of them.
+    func sync() { refresh { [weak self] in if let self, !(1...Self.mostNew).contains(model.newMachines.count) { showAll(true) } } }
+    static let mostNew = 5
 
     // MARK: Connecting
 

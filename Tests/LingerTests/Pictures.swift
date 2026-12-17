@@ -11,6 +11,12 @@ import Testing
         image.size = v.bounds.size; v.cacheDisplay(in: v.bounds, to: image)
         try! image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ProcessInfo.processInfo.environment["LINGER_PICTURES"]! + "/\(name).png"))
     }
+    /// The machines at the side, with one that has just been added.
+    @Test func machines() async {
+        let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk", r = Rig(nil, [".ssh/config": ["warehouse-dev", "reports-dev", "api-staging", "jump-host", "metrics", "backup-eu", "old-crm"].map { "Host \($0)\n" }.joined(), ".zsh_history": "ssh api-staging\nssh warehouse-dev\n"]) { $0.theme = wish }; defer { r.end() }
+        _ = await r.wait { r.model.machineNames.count == 7 }; r.model.open(.mac, name: "notes"); r.home.write(".ssh/config", (r.home.read(".ssh/config") ?? "") + "Host customer-vm-12\n"); _ = await r.wait { r.model.machineNames.count == 8 }; await r.pause(0.4); take(r, "\(wish)-machines", r.main.sidebarView)
+        r.model.machines.showAll(true); await r.pause(0.3); take(r, "\(wish)-machines-all", r.main.sidebarView)
+    }
     @Test func all() async {
         let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
         let r = Rig { $0.theme = wish }; defer { r.end() }
