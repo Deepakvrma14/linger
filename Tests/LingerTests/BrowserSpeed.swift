@@ -21,6 +21,11 @@ import Testing
         r.window.makeFirstResponder(rows); b.page.cursor = GridPlace(row: 300, column: 3); await r.pause(0.1)
         time("arrow key and draw", 100) { _ in r.key("\u{F701}", 125); grid.cacheDisplay(in: grid.bounds, to: image) }
         b.showsDetails = true; await r.pause(0.3); time("arrow key with details", 60) { _ in r.key("\u{F701}", 125); r.window.contentView!.layoutSubtreeIfNeeded() }
+        b.showsDetails = false; for i in 0..<200 { b.change(row: 100 + i * 5, column: 3 + i % 20, to: "new \(i)") }; #expect(b.unsaved == 200); await r.pause(0.2)
+        time("with 200 changes: draw", 60) { _ in grid.cacheDisplay(in: grid.bounds, to: image) }
+        time("arrow key", 60) { _ in r.key("\u{F701}", 125); r.window.contentView!.layoutSubtreeIfNeeded(); grid.cacheDisplay(in: grid.bounds, to: image) }
+        time("one change more", 60) { i in b.change(row: 1200 + i, column: 5, to: "x\(i)"); r.window.contentView!.layoutSubtreeIfNeeded(); grid.cacheDisplay(in: grid.bounds, to: image) }
+        time("take one back", 60) { _ in b.takeBackLast(); r.window.contentView!.layoutSubtreeIfNeeded(); grid.cacheDisplay(in: grid.bounds, to: image) }
         print("SPEED " + said.joined(separator: "; "))
     }
 }
