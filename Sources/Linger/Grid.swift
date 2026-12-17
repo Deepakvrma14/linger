@@ -632,6 +632,9 @@ extension NSImage {
     private let field: KeyTextView, scroll = NSScrollView(), style: GridStyle, isRight: Bool
     private var cell: NSRect, around: NSRect, rest = 0.0
     private var onDone: ((String?, Way) -> Void)?
+    /// ⌘Z is only about this cell while someone writes in it.
+    private let undoing = UndoManager()
+    func undoManager(for view: NSTextView) -> UndoManager? { undoing }
 
     init(_ text: String, font: NSFont, style: GridStyle, isRight: Bool, cell: NSRect, in around: NSRect, onDone: @escaping (String?, Way) -> Void) {
         let storage = NSTextStorage(), layout = NSLayoutManager(), container = NSTextContainer(size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))

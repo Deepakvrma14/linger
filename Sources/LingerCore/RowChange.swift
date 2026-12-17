@@ -176,7 +176,8 @@ extension TableFacts {
         guard let c = self[name] else { return nil }
         switch value {
         case .null: return .some(nil)
-        case .text(let t): return .some(t)
+        // For anything but a text, an empty one is a mistake that only the server can explain. In a cell, it means null.
+        case .text(let t): return t.isEmpty && written(t, for: name) == "null" ? nil : .some(t)
         case .number(let n): return c.kind == .number ? .some(n) : nil
         case .flag(let b): return c.kind == .flag ? .some(b ? "t" : "f") : nil
         case .standard, .other: return nil

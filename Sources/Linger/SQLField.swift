@@ -27,6 +27,9 @@ final class SQLTextView: KeyTextView {
     private var list = NSHostingView(rootView: AnyView(EmptyView()))
     private(set) var suggestions = SQLSuggestions()
     private var browser: Browser?, watch: Watch?, delay: DispatchWorkItem?, isSetting = false, hasFocus = false, shownTheme = ""
+    /// ⌘Z here is only about what has been written here.
+    private let undoing = UndoManager()
+    func undoManager(for view: NSTextView) -> UndoManager? { undoing }
     var onHeight: () -> Void = {}, onLeave: () -> Void = {}, onFocus: () -> Void = {}, onRun: () -> Void = {}
     /// Since when the keyboard is here.
     private(set) var focusedAt: Date?
@@ -65,7 +68,7 @@ final class SQLTextView: KeyTextView {
         if text.font != font { text.font = font; height = 0 }
         if text.string != sql {
             let at = browser?.keepsCursor == true ? Self.place(text.selectedRange().location, text.string as NSString, sql as NSString) : (sql as NSString).length
-            isSetting = true; text.string = sql; isSetting = false; text.undoManager?.removeAllActions(withTarget: text.textStorage as Any)
+            isSetting = true; text.string = sql; isSetting = false; undoing.removeAllActions()
             text.setSelectedRange(NSRange(location: at, length: 0)); hideList()
         }
         browser?.keepsCursor = false

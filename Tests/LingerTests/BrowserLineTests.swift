@@ -184,4 +184,20 @@ extension Windows.BrowserTests {
         for n in [0, 1, 199, 200, 201, 400, 450] { await run(r, b, "update empty set word = 'n\(n)' where id <= \(n) returning *"); #expect(b.page.rows.count == n && b.remark?.text == "\(n) row\(n == 1 ? "" : "s") changed", "\(n): \(b.page.rows.count), \(said(b))") }
         await run(r, b, "insert into empty values (1000, 'a'), (1001, 'b') returning id; delete from empty where id > 999 returning id"); #expect(b.page.rows.count == 2 && b.remark?.text == "2 rows added, 2 rows deleted", "\(said(b))")
     }
+
+    // MARK: Taking back what is being written
+
+    /// ⌘Z is about the text someone is writing in, and never about one they have written elsewhere.
+    @Test func undoIsOnlyAboutWhereSomeoneWrites() async {
+        let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); await r.pause(0.2); let v = r.main.browserView, line = v.field.text; v.show(b); r.window.makeFirstResponder(line)
+        func type(_ s: String, _ t: NSTextView) { t.insertText(s, replacementRange: t.selectedRange()); t.breakUndoCoalescing() }
+        let first = b.sql; type(" limit", line); await r.pause(0.05); type(" 7", line); await r.pause(0.05); let written = b.sql; #expect(written == first + " limit 7")
+        b.page.cursor = place(b, 0, "name"); v.grid.edit(); guard let cell = r.window.firstResponder as? NSTextView, cell !== line else { Issue.record("no cell is open"); return }
+        #expect(cell.undoManager?.canUndo == false, "nothing has been written in the cell yet"); cell.undoManager?.undo(); #expect(line.string == written && b.sql == written, "\(b.sql)")
+        let old = cell.string; type("Zoë", cell); #expect(cell.string != old); cell.undoManager?.undo(); #expect(cell.string == old && line.string == written, "\(cell.string), \(line.string)"); r.key("\u{1b}", 53); #expect(v.grid.editor == nil)
+        // Back in the line, it goes on from there.
+        r.window.makeFirstResponder(line); line.undoManager?.undo(); #expect(b.sql == first + " limit", "\(b.sql)"); line.undoManager?.undo(); #expect(b.sql == first && line.undoManager?.canUndo == false, "\(b.sql)"); line.undoManager?.redo(); #expect(b.sql == first + " limit")
+        // Another statement stands there now, so there is nothing to take back in it.
+        await go(r, b, "orders"); await r.pause(0.1); #expect(line.string == b.sql && b.sql.contains("orders") && line.undoManager?.canUndo == false && line.undoManager?.canRedo == false)
+    }
 }

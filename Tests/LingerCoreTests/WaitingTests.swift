@@ -225,6 +225,12 @@ private extension Waiting {
                   "update other.users set name = 'x' where id = 1", "update people set name = 'x' where id = 1", "delete from users", "delete from users using orders where id = 2", "insert into orders (name) values ('n')", "insert into orders values (1)", "with x as (select 1) delete from users where id = 2", "truncate users", "update users set name = 'x' where id = 1 and id = 1"] { #expect(left(s) == before, "\(s)") }
         #expect(left("update users set nothing = 'x' where id = 1") == before && left("update users set name = 5 where id = 1") == "1.plan=B 1.name=C 2.gone new", "a number in a text may be written differently by the server"); #expect(left("update users set name = 'a', name = 'b' where id = 1").hasPrefix("1.plan=B")); let two = read(w, "select 1; delete from users where id = 2; update users set name = name || 'x' where id = 1"); #expect(two.changes.count == 1 && two.typed.map(\.statement.text) == ["select 1", "update users set name = name || 'x' where id = 1"] && two.typed[0].instead == nil)
     }
+    /// Nothing at all is fine for a text. For a number or a day it is a mistake, and the server says so.
+    @Test func nothingIsOnlyAValueForATextInTheLine() {
+        let types = ["integer", "numeric", "boolean", "date", "timestamp with time zone", "time", "uuid", "jsonb", "text[]", "character varying(9)", "bytea"], f = TableFacts(columns: [column("id", required: true)] + types.enumerated().map { Column(number: $0 + 2, name: "c\($0)", type: $1) }, primaryKey: ["id"]); var all: [String: String?] = ["id": "1"]; for i in types.indices { all["c\(i)"] = "x" }
+        var taken: [String] = []; for (i, t) in types.enumerated() { var w = Waiting(); w.set([(Waiting.Row(table: users, facts: f, row: all), "c\(i)")], to: "1"); let r = w.read(SQLText("update users set c\(i) = '' where id = 1").statements); #expect(r.changes.count + r.typed.count == 1); if !r.changes.isEmpty { taken.append(t) } }
+        #expect(taken == ["character varying(9)", "bytea"], "\(taken)")
+    }
     /// Of several new rows, the one that has most of it is the one that was written differently.
     @Test func findsTheNewRowThatIsMeant() {
         var w = Waiting(); for n in ["a", "b", "c"] { w.add(RowChange(users, facts, row: ["name": n, "plan": "free", "note": n + n], kind: .new)!) }; let all = w.all.map(\.sql)
