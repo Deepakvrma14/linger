@@ -33,7 +33,7 @@ public struct RowChange: Equatable, Sendable {
     public var row: [String: String?]
     public private(set) var kind: Kind
     public private(set) var values: [Value] = []
-    /// Columns others have changed since the row was to go, as someone has heard, who wants it gone all the same. `ignored`: whatever is in them by then, because that goes on changing.
+    /// Columns others have changed since someone has wanted this, as they have heard, and they want it all the same. `ignored`: whatever is in them by then, because that goes on changing.
     private var heard: Set<String> = [], ignored: Set<String> = []
     /// Two new rows can be the same in everything, and are still two.
     private let mark: UUID?
@@ -51,16 +51,31 @@ public struct RowChange: Equatable, Sendable {
     /// What the column will have in it. Nothing when it stays as it is.
     public subscript(column: String) -> String?? { values.first { $0.column == column }.map(\.value) }
     public mutating func set(_ column: String, to value: String?) {
-        kind = .values
-        if same(row[column] ?? nil, value) { values.removeAll { $0.column == column } } else if let i = values.firstIndex(where: { $0.column == column }) { values[i].value = value } else { values.append(Value(column, value)) }
+        // Another value is another decision.
+        if kind != .values { kind = .values; unhear() } else if !(self[column].map { same($0, value) } ?? false) { heard.remove(column); ignored.remove(column) }
+        if let old = row[column], same(old, value) { values.removeAll { $0.column == column } } else if let i = values.firstIndex(where: { $0.column == column }) { values[i].value = value } else { values.append(Value(column, value)) }
     }
     /// It stays as it is, whatever that is.
     public mutating func leave(_ column: String) { values.removeAll { $0.column == column } }
-    mutating func hear(of columns: Set<String>, whatever: Bool) { guard kind == .gone else { return }; heard.formUnion(columns); if whatever { ignored.formUnion(columns) } }
-    /// It isn't the first time that others have changed these since the row was to go.
+    mutating func hear(of columns: Set<String>, whatever: Bool) { let mine = kind == .values ? columns.filter { self[$0] != nil } : columns; heard.formUnion(mine); if whatever { ignored.formUnion(mine) } }
+    mutating func unhear() { heard = []; ignored = [] }
+    var hasHeard: Bool { !heard.isEmpty }
+    /// It isn't the first time that others have changed these since someone has wanted this.
     public func hasHeard(of columns: some Sequence<String>) -> Bool { columns.allSatisfy(heard.contains) }
+
+    /// What someone has written in it. The rest is only compared.
+    private var entered: [(column: String, value: String?)] { switch kind { case .values: values.map { ($0.column, $0.value) }; case .gone: []; case .new: row.map { ($0, $1) } } }
     /// There is something in it that depends on how dates are written.
-    var isDated: Bool { facts.hasDatedKey && kind != .new || (kind == .new ? Array(row.keys) : checked).contains { facts[$0]?.isDated == true } }
+    var isDated: Bool { facts.hasDatedKey && kind != .new || (kind == .gone ? checked : entered.map(\.column)).contains { facts[$0]?.isDated == true } }
+    /// Every date that someone has written in it is in this one, too.
+    func hasOnlyDates(of other: RowChange?) -> Bool { entered.allSatisfy { e in facts[e.column]?.isDated != true || other?.entered.contains { $0.column == e.column && same($0.value, e.value) } == true } }
+    /// The same without anything that would be another day when dates are written differently. Nil when nothing is left. `before`: what there was instead, when it can't be without.
+    func undated(or before: RowChange?) -> RowChange? {
+        guard !isDated || kind == .values && !facts.hasDatedKey else { return before }
+        return onUnknownDates().only { facts[$0]?.isDated != true }
+    }
+    /// The same, when nobody can say any more which dates were in the row before.
+    func onUnknownDates() -> RowChange { var new = self; if kind == .values { new.row = row.filter { facts[$0.key]?.isDated != true } }; return new }
     /// It is all as it was.
     public var isEmpty: Bool { kind == .values && values.isEmpty }
     /// How many things are different.
@@ -122,6 +137,11 @@ public struct RowChange: Equatable, Sendable {
     private var key: String { facts.key(of: row) ?? "false" }
     /// As it stands in the line.
     public var sql: String { written(table) }
+    /// Whether a statement begins like this one. Then it has probably been made of it.
+    public func isBegun(in text: String) -> Bool {
+        let start = switch kind { case .values: "update \(table.sql) set "; case .gone: "delete from \(table.sql) "; case .new: "insert into \(table.sql) " }
+        return text.hasPrefix(start)
+    }
     /// As it is sent. By then, the name alone can mean a table in another schema.
     public var exact: String { written(table.exact) }
     private func written(_ table: Relation) -> String {
@@ -132,7 +152,7 @@ public struct RowChange: Equatable, Sendable {
         }
     }
     /// The columns that have to be as they were. Whoever deletes a row has seen all of it.
-    public var checked: [String] { switch kind { case .values: values.map(\.column); case .gone: facts.columns.map(\.name).filter { row.keys.contains($0) && !ignored.contains($0) }; case .new: [] } }
+    public var checked: [String] { switch kind { case .values: values.map(\.column).filter { !ignored.contains($0) }; case .gone: facts.columns.map(\.name).filter { row.keys.contains($0) && !ignored.contains($0) }; case .new: [] } }
     /// Asks for what is there now.
     public var check: String? { kind == .new ? nil : "select \(checked.map(sqlName).joined(separator: ", ")) from \(table.exact.sql) where \(key)" }
     /// At the end of that, it keeps everyone else from changing the row until this is done.
@@ -155,7 +175,8 @@ public struct RowChange: Equatable, Sendable {
         switch kind {
         case .gone: return nil
         case .new: return RowChange(table, facts, row: stored, kind: .gone)
-        case .values: var c = RowChange(table, facts, row: row.merging(stored) { $1 }); for v in values { c?.set(v.column, to: row[v.column] ?? nil) }; return c?.isEmpty == false ? c : nil
+        // It was written over whatever was there, so nobody knows what that was.
+        case .values: guard ignored.isEmpty else { return nil }; var c = RowChange(table, facts, row: row.merging(stored) { $1 }); for v in values { c?.set(v.column, to: row[v.column] ?? nil) }; return c?.isEmpty == false ? c : nil
         }
     }
 
@@ -166,10 +187,13 @@ public struct RowChange: Equatable, Sendable {
         guard w.isPlain else { return nil }
         var new = self; new.values = []
         switch w.verb {
-        case .delete: new.kind = .gone
+        case .delete: if kind != .gone { new.kind = .gone; new.unhear() }
         case .update:
             new.kind = .values
-            for (n, v) in w.values { guard row.keys.contains(n), facts[n]?.isGenerated == false, new[n] == nil, let value = facts.read(v, for: n) else { return nil }; new.values.append(Value(n, value)) }
+            for (n, v) in w.values {
+                guard row.keys.contains(n), facts[n]?.isGenerated == false, new[n] == nil, let value = facts.read(v, for: n) else { return nil }
+                new.values.append(Value(n, value)); if !(self[n].map { same($0, value) } ?? false) { new.heard.remove(n); new.ignored.remove(n) }
+            }
         case .insert:
             new.row = [:]
             for (n, v) in w.values { guard facts[n] != nil, new.row[n] == nil else { return nil }; if v == .standard { continue }; guard facts[n]?.isGenerated == false, let value = facts.read(v, for: n) else { return nil }; new.row.updateValue(value, forKey: n) }

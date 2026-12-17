@@ -189,6 +189,26 @@ private extension Waiting {
         let n = 20_000, start = Date(); var w = Waiting(); w.remove((1...n).map { line($0) }); w.insist(w.all.map { .init($0, now: ["plan": "gold"]) }, on: w.all, whatever: true); #expect(w.all.allSatisfy { $0.checked.count == 3 }); #expect(Date().timeIntervalSince(start) < 5)
         w.yield(w.all.map { .init($0, now: ["name": "B"]) }); #expect(w.isEmpty); w.set((1...n).map { (line($0), "name") }, to: "A"); w.yield(w.all.map { .init($0, now: ["name": "B"]) }); #expect(w.isEmpty && Date().timeIntervalSince(start) < 9)
     }
+    /// The same for a value that others keep changing. Another value there is another decision, and so is anything that is begun anew.
+    @Test func aYesToAValueIsAboutWhatWasSaid() {
+        var w = Waiting(); w.set(1, "plan", "B"); w.set(1, "name", "A"); w.set(2, "plan", "B"); w.set(3, "name", "A"); w.insist(news(w.all[0], ["plan": "gold"]), on: w.all); #expect(w.all.map { $0.hasHeard(of: ["plan"]) } == [true, true, false] && w.all[0].checked == ["plan", "name"] && w.base(1, "plan") == "gold")
+        w.insist(news(w.all[0], ["plan": "new"]), on: w.all, whatever: true); #expect(w.all.map(\.checked) == [["name"], [], ["name"]] && w.all[1].check == "select  from public.users where id = 2", "\(w.all[1].check ?? "")"); #expect(w.all.map { c in c.reverse(stored: c.row.merging(c.values.map { ($0.column, $0.value) }) { $1 }) == nil } == [true, true, false], "nobody knows what was there")
+        w.set(1, "plan", "B"); #expect(w.all[0].checked == ["name"], "that is the same value"); w.set(1, "plan", "C"); #expect(w.all[0].checked == ["plan", "name"] && !w.all[0].hasHeard(of: ["plan"])); w.unhear(); #expect(w.all.map(\.checked) == [["plan", "name"], ["plan"], ["name"]] && !w.all[1].hasHeard(of: ["plan"]))
+        w.takeBackAll(); w.remove([line(1), line(2)]); w.insist(news(w.all[0], ["plan": "gold"]), on: w.all, whatever: true); w.unhear(); #expect(w.all.allSatisfy { $0.checked.count == 4 && !$0.hasHeard(of: ["plan"]) } && w.base(1, "plan") == "gold")
+    }
+    /// An answer is about the rows and columns that were asked about, with what is wanted there by now.
+    @Test func anAnswerIsAboutTheSamePlaces() {
+        var w = Waiting(); w.set(1, "name", "Roa"); w.set(2, "name", "B"); w.remove([line(3), line(4)]); w.set(5, "note", "x"); let asked = w.all; func left() -> String { var v = Waiting(); v.take(Waiting.about(asked, in: w.all), adds: true); return v.words }; #expect(left() == w.words)
+        w.set(1, "name", "Rao"); w.set(1, "plan", "gold"); w.leave([(line(2), "name")]); w.keep([line(3)]); w.set(3, "name", "C"); w.remove([line(5)]); w.set(6, "name", "D"); #expect(left() == "1.name=Rao 4.gone", "\(left())"); #expect(Waiting.about(asked, in: w.all.filter { $0.kind == .values }).map(\.sql) == ["update users set name = 'Rao' where id = 1"])
+        let copy = RowChange(users, facts, row: ["name": "new"], kind: .new)!, other = RowChange(users, facts, row: ["name": "new"], kind: .new)!; #expect(Waiting.about([copy], in: [other, copy]) == [copy], "two new rows are two, also when they look the same")
+    }
+    @Test func tellsWhatHasBeenMadeOfAChange() {
+        var w = Waiting(); w.set(1, "name", "A"); w.remove([line(2)]); w.add(RowChange(orders, facts, row: ["name": "new"], kind: .new)!); func made(_ text: String) -> [Bool] { w.all.map { $0.isBegun(in: text) } }
+        #expect(w.all.enumerated().allSatisfy { i, c in made(c.sql + " and true").enumerated().allSatisfy { $1 == (i == $0) } }); #expect(made("delete from users where id = 9") == [false, true, false] && made("delete from users_old where id = 2") == [false, false, false] && made("select * from users") == [false, false, false])
+    }
+    @Test func onlyWhatWasAskedAboutIsTakenBack() {
+        var w = Waiting(); w.set(1, "name", "A"); w.set([(line(1), "plan"), (line(2), "plan")], to: "B"); w.set(3, "name", "C"); let ids = Set([w.all[0].id, w.all[1].id]); #expect(w.takeBackLast(of: ids) && w.words == "1.name=A 3.name=C", "\(w.words)"); #expect(w.takeBackLast(of: ids) && w.words == "3.name=C" && !w.takeBackLast(of: ids))
+    }
     @Test func aRowThatIsSparedHasItsChangesAgain() {
         var w = Waiting(); w.set(1, "name", "A"); w.remove([line(1)]); w.set(2, "name", "B"); w.yield(news(w.all.first { $0.kind == .gone }!, ["plan": "gold"])); #expect(w.words == "1.name=A 2.name=B", "\(w.words)"); w.takeBackLast(); #expect(w.words == "1.name=A", "\(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast(), "it isn't going to be deleted once more")
         w.remove([line(1)]); w.remove([line(2), line(4)]); w.set(3, "name", "C"); w.spare(w.all.filter { $0.kind == .gone }); #expect(w.words == "3.name=C", "\(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast())

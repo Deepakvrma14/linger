@@ -455,7 +455,7 @@ extension Windows.BrowserTests {
     private func busy(_ others: (String, Browser, Rig) async -> Void) async {
         let name = own("create table session (id int primary key, note text, last_seen timestamptz); insert into session select i, 'n' || i, now() from generate_series(1, 120) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "session"); #expect(b.page.rows.count == 120); b.deleteRows(0...119)
         _ = sql(name, "update session set last_seen = clock_timestamp() where id < 9"); b.save(); await settled(r, b)
-        #expect(count(name, "session") == "120" && b.problem?.text == "Someone has changed last_seen in 8 of these rows meanwhile." && b.problem?.hint == "Nothing has been saved. Save again to delete them all the same, or press Esc to keep them.", "\(said(b))"); await others(name, b, r)
+        #expect(count(name, "session") == "120" && b.problem?.text == "Someone has changed last_seen in 8 of these rows meanwhile." && b.problem?.hint == "Nothing has been saved. Save again to delete all 120, whatever last_seen is by then, or press Esc to keep those 8.", "\(said(b))"); await others(name, b, r)
     }
     /// Having heard of that once is enough, for all of these rows and for what happens in them from then on.
     @Test func manyRowsOfABusyTableCanBeDeleted() async {
@@ -467,11 +467,46 @@ extension Windows.BrowserTests {
         func save(_ n: Int, _ rows: String) async { _ = sql(name, "update session set last_seen = \(n) where id in (\(rows))"); b.save(); await settled(r, b) }
         func mark(_ id: Int) { b.deleteRows(at(b, "\(id)")...at(b, "\(id)")) }
         mark(1); await save(1, "1"); #expect(b.problem?.text == "Someone has changed last_seen meanwhile. It is “1” now." && b.problem?.hint == end + "the row all the same, or press Esc to keep it.", "\(said(b))")
-        await save(2, "1"); #expect(count(name, "session") == "5" && b.problem?.text == "Someone keeps changing last_seen. It is “2” now." && b.problem?.hint == end + "the row all the same, or press Esc to keep it.", "\(said(b))"); await save(3, "1"); #expect(count(name, "session") == "4" && b.unsaved == 0, "\(said(b))")
+        await save(2, "1"); #expect(count(name, "session") == "5" && b.problem?.text == "Someone keeps changing last_seen. It is “2” now." && b.problem?.hint == end + "the row, whatever last_seen is by then, or press Esc to keep it.", "\(said(b))"); await save(3, "1"); #expect(count(name, "session") == "4" && b.unsaved == 0, "\(said(b))")
         // The same for a few together. What else waits is asked about after that.
         for i in 2...4 { mark(i) }; change(b, at(b, "5"), "last_seen", "100"); await save(1, "2, 3"); #expect(b.problem?.text == "Someone has changed 2 of these rows meanwhile. Now id 2 has last_seen “1” and id 3 has last_seen “1”.", "\(said(b))")
-        await save(2, "3, 4, 5"); #expect(count(name, "session") == "4" && b.problem?.text == "Someone keeps changing last_seen in 2 of these rows." && b.problem?.hint == end + "them all the same, or press Esc to keep them. The others come after that.", "\(said(b))")
+        await save(2, "3, 4, 5"); #expect(count(name, "session") == "4" && b.problem?.text == "Someone keeps changing last_seen in these rows." && b.problem?.hint == end + "all 3, whatever last_seen is by then, or press Esc to keep the 2 that have changed. The others come after that.", "\(said(b))")
         await save(3, "2, 3, 4"); #expect(count(name, "session") == "4" && b.problem?.text == "Someone has changed last_seen meanwhile. It is “2” now." && b.problem?.hint?.contains("write yours over it") == true, "\(said(b))"); b.save(); await settled(r, b); #expect(sql(name, "select string_agg(id || ' ' || last_seen, ',') from session") == "5 100" && b.unsaved == 0, "\(said(b))")
+    }
+    /// The yes is about those that have been named. If there are too many of them for one question, the others are asked about after that.
+    @Test func aYesIsAboutTheColumnsThatWereNamed() async {
+        let columns = (1...12).map { "a_rather_long_name_\($0)" }, name = own("create table wide (id int primary key, \(columns.map { $0 + " text" }.joined(separator: ", "))); insert into wide (id) select generate_series(1, 30)"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "wide"); b.deleteRows(0...29)
+        _ = sql(name, "update wide set \(columns.map { $0 + " = 'x'" }.joined(separator: ", ")) where id < 9"); var said: [String] = []; b.save(); await settled(r, b)
+        while let p = b.problem, p.question != nil, said.count < 12 { said.append(p.text); #expect(p.text.count < 260 && p.hint?.contains("Save again to delete all 30, whatever those are by then, or press Esc to keep those 8.") == true && p.hint?.hasSuffix(columns.allSatisfy(said.joined().contains) ? "those 8." : "The others come after that.") == true, "\(p.hint ?? "")"); b.save(); await settled(r, b) }
+        #expect(said.count > 1 && columns.allSatisfy { c in said.count { $0.contains(c + " ") || $0.contains(c + ",") } == 1 } && count(name, "wide") == "0", "\(said)")
+    }
+    /// There are two of them, and only one has been changed so far. The question says that the yes is about both.
+    @Test func whatKeepsChangingIsAskedAboutForAllOfThem() async {
+        let name = own("create table offer (id int primary key, status text); insert into offer select i, 'draft' from generate_series(1, 3) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "offer"); for id in ["1", "2"] { b.deleteRows(at(b, id)...at(b, id)) }
+        for s in ["sent", "read"] { _ = sql(name, "update offer set status = '\(s)' where id = 1"); b.save(); await settled(r, b) }
+        #expect(b.problem?.text == "Someone keeps changing status in these rows." && b.problem?.hint == "Nothing has been saved. Save again to delete both, whatever status is by then, or press Esc to keep the one that has changed.", "\(said(b))"); b.takeBackLast(); #expect(b.waiting.map(\.sql) == ["delete from offer where id = 2"])
+    }
+    /// The yes didn't lead to anything, because something else was in the way. Some time later, it doesn't count any more.
+    @Test func aYesCountsForAsLongAsSomeoneGoesOn() async {
+        let name = own("create table offer (id int primary key, status text); insert into offer select i, 'draft' from generate_series(1, 3) i; create table line (id int primary key, offer int references offer); insert into line values (1, 1)"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "offer"); b.deleteRows(at(b, "1")...at(b, "1"))
+        for s in ["sent", "read", "read again"] { _ = sql(name, "update offer set status = '\(s)' where id = 1"); b.save(); await settled(r, b) }; #expect(b.unsaved == 1 && count(name, "offer") == "3" && b.problem?.question == nil && b.problem != nil, "\(said(b))")
+        _ = sql(name, "delete from line; update offer set status = 'signed' where id = 1"); await go(r, b, "users"); await go(r, b, "offer"); b.save(); await settled(r, b); #expect(count(name, "offer where id = 1") == "1" && b.problem?.text == "Someone has changed status meanwhile. It is “signed” now.", "\(said(b))")
+    }
+    /// A program counts up all the time, and someone wants it to begin at 0 again. Nobody knows what was there at that moment, so there is no way back.
+    @Test func aCounterCanBeSetBack() async {
+        let name = own("create table visits (id int primary key, hits int); insert into visits values (1, 5000), (2, 5000), (3, 5000)"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "visits"); var said: [String] = []
+        func save() async { _ = sql(name, "update visits set hits = hits + 1"); b.save(); await settled(r, b); said.append(self.said(b)) }
+        change(b, at(b, "1"), "hits", "0"); for _ in 1...3 { await save() }
+        #expect(said == ["it says: Someone has changed hits meanwhile. It is “5001” now. / Nothing has been saved. Save again to write yours over it, or press Esc to leave it.", "it says: Someone keeps changing hits. It is “5002” now. / Nothing has been saved. Save again to write yours over it, whatever it is by then, or press Esc to leave it.", "it says: 1 row changed"] && sql(name, "select hits from visits where id = 1") == "0", "\(said)")
+        // Another value is another decision. And the same for several of them.
+        said = []; change(b, at(b, "1"), "hits", "7"); await save(); change(b, at(b, "1"), "hits", "8"); await save(); #expect(said.allSatisfy { $0.contains("Someone has changed hits meanwhile.") }, "\(said)"); b.takeBack()
+        said = []; for i in ["2", "3"] { change(b, at(b, i), "hits", "0") }; for _ in 1...3 { await save() }; #expect(said[1] == "it says: Someone keeps changing hits in these rows. / Nothing has been saved. Save again to write yours over both, whatever hits is by then, or press Esc to leave them." && said[2] == "it says: 2 rows changed", "\(said)")
+    }
+    /// Each answer counts, so it comes to an end, and nobody hears the same twice.
+    @Test func rowsThatKeepChangingAndTakeOthersAlong() async {
+        let name = own("create table session (id int primary key, seen int); insert into session select i, 0 from generate_series(1, 4) i; create table event (id int primary key, session int references session on delete cascade); insert into event select i, 1 + i % 4 from generate_series(1, 8) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "session"); b.deleteRows(0...2); var all: [String] = []
+        while b.unsaved > 0, all.count < 8 { _ = sql(name, "update session set seen = seen + 1"); b.save(); await settled(r, b); all.append(b.problem?.text ?? b.remark?.text ?? "") }
+        #expect(all.count == 4 && all[0].hasPrefix("Someone has changed 3 of these rows") && all[1] == "Someone keeps changing seen in these rows." && all[2] == "Deleting these 3 rows also deletes 6 rows in event." && count(name, "session") == "1" && count(name, "event") == "2", "\(all)")
     }
     /// Anything else in those rows is news all the same.
     @Test func anotherValueInARowThatGoesIsStillNews() async {
@@ -487,7 +522,7 @@ extension Windows.BrowserTests {
     @Test func whatGoesIsAskedAboutFirst() async {
         let name = own("create table notes (id int primary key, word text); insert into notes select i, 'a' || i from generate_series(1, 20) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "notes")
         for i in 1...8 { change(b, at(b, "\(i)"), "word", "mine") }; for i in 11...18 { b.deleteRows(at(b, "\(i)")...at(b, "\(i)")) }; _ = sql(name, "update notes set word = 'theirs'"); b.save(); await settled(r, b)
-        #expect(b.problem?.text == "Someone has changed word in 8 of these rows meanwhile." && b.problem?.hint == "Nothing has been saved. Save again to delete them all the same, or press Esc to keep them. The others come after that.", "\(said(b))")
+        #expect(b.problem?.text == "Someone has changed word in 8 of these rows meanwhile." && b.problem?.hint == "Nothing has been saved. Save again to delete all 8, whatever word is by then, or press Esc to keep them. The others come after that.", "\(said(b))")
         b.save(); await settled(r, b); #expect(count(name, "notes") == "20" && b.problem?.text.hasPrefix("Someone has changed 8 of these rows meanwhile. The first ") == true, "\(said(b))"); b.save(); await settled(r, b); b.save(); await settled(r, b)
         #expect(count(name, "notes") == "12" && sql(name, "select count(*) from notes where word = 'mine'") == "8" && b.unsaved == 0, "\(said(b))")
     }

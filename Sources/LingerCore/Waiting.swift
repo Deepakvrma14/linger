@@ -105,11 +105,21 @@ public struct Waiting: Equatable, Sendable {
 
     /// Whether something can come to it in which dates are written like that. Two ways in one list could never be told apart again.
     public func takes(_ other: Spelling?) -> Bool { other == spelling || !made.contains(where: \.isDated) }
-    /// From now on they are written like that. False when it can't be. A step back to one that was written differently would mean another day, so it is forgotten.
+    /// Whether these can come to it, when someone has written them while dates looked like that. Where they have written another date than the one that waits, nobody could tell which day that is.
+    public func takes(_ changes: [RowChange], as other: Spelling?) -> Bool {
+        guard !takes(other) else { return true }
+        let places = places; return changes.allSatisfy { c in c.hasOnlyDates(of: places[c.id].map { made[$0] }) }
+    }
+    /// From now on they are written like that. False when it can't be. A step back to a date that was written differently would mean another day, so those are forgotten. Everything that waits can still be taken back.
     @discardableResult public mutating func spell(as other: Spelling?) -> Bool {
         guard other != spelling else { return true }; guard takes(other) else { return false }
-        for i in steps.indices { steps[i].parts.removeAll { $0.old?.isDated == true || $0.new?.isDated == true } }
-        steps.removeAll(where: \.parts.isEmpty); spelling = other; return true
+        var before: [RowChange.ID: RowChange?] = [:]
+        for i in steps.indices {
+            steps[i].parts = steps[i].parts.compactMap { p in
+                let old = before[p.id] ?? p.old?.undated(or: nil), new = p.new?.undated(or: old); before.updateValue(new, forKey: p.id); return Part(old, new, at: p.at)
+            }
+        }
+        steps.removeAll(where: \.parts.isEmpty); made = made.compactMap { $0.undated(or: $0) }; spelling = other; return true
     }
 
     // MARK: Changing something
@@ -166,9 +176,9 @@ public struct Waiting: Equatable, Sendable {
 
     /// `tables`: those on screen. Nil when it doesn't matter.
     public func canTakeBack(in tables: Set<UInt32>? = nil) -> Bool { steps.contains { $0.parts.contains { tables?.contains($0.table) ?? true } } }
-    /// Only the last step, and of that only what is about these tables. False when there is none.
-    @discardableResult public mutating func takeBackLast(in tables: Set<UInt32>? = nil) -> Bool {
-        func isMeant(_ p: Part) -> Bool { tables?.contains(p.table) ?? true }
+    /// Only the last step, and of that only what is about these tables, or these rows. False when there is none.
+    @discardableResult public mutating func takeBackLast(in tables: Set<UInt32>? = nil, of rows: Set<RowChange.ID>? = nil) -> Bool {
+        func isMeant(_ p: Part) -> Bool { (tables?.contains(p.table) ?? true) && (rows?.contains(p.id) ?? true) }
         guard let i = steps.lastIndex(where: { $0.parts.contains(where: isMeant) }) else { return false }
         let parts = steps[i].parts.filter(isMeant), old = Dictionary(parts.map { ($0.id, $0.old) }, uniquingKeysWith: { a, _ in a })
         steps[i].parts.removeAll(where: isMeant); if steps[i].parts.isEmpty { steps.remove(at: i) }
@@ -190,14 +200,21 @@ public struct Waiting: Equatable, Sendable {
         }
     }
 
+    /// What of these is about the same rows and columns as something that has been asked. What is wanted there can be something else by now.
+    public static func about(_ asked: [RowChange], in now: [RowChange]) -> [RowChange] {
+        let asked = Dictionary(asked.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        return now.compactMap { c in asked[c.id].flatMap { a in a.kind == c.kind ? c.only { a[$0] != nil } : nil } }
+    }
+
     /// Those of these for which nothing waits any more, or not everything. A row that goes takes all of it with it, so that doesn't count.
     public func missing(_ wish: [RowChange]) -> Set<RowChange.ID> {
         let places = places
         return Set(wish.map(\.id).enumerated().filter { n, id in places[id].map { i in made[i].kind != .gone && (made[i].kind != wish[n].kind || wish[n].values.contains { made[i][$0.column] == nil }) } ?? true }.map(\.element))
     }
 
-    /// These have been saved. `stored`: the rows as they are now. `until`: the last step that was in it, 0 when it was something else. What was done since goes on waiting. `later`: what someone has written about them meanwhile, as one more step.
-    public mutating func saved(_ done: [RowChange], _ stored: [[String: String?]], until: Int, later: [RowChange] = []) {
+    /// These have been saved. `stored`: the rows as they are now. `until`: the last step that was in it, 0 when it was something else. What was done since goes on waiting. `later`: what someone has written about them meanwhile, as one more step, and `other` is how dates looked like then. False when that can't come to it.
+    @discardableResult public mutating func saved(_ done: [RowChange], _ stored: [[String: String?]], until: Int, later: [RowChange] = [], as other: Spelling? = nil) -> Bool {
+        let isClear = later.isEmpty || takes(later, as: other)
         let saved = Dictionary(zip(done, stored).map { ($0.id, (change: $0, row: $1)) }, uniquingKeysWith: { $1 }); var seen: Set<RowChange.ID> = []
         made = Self.left(of: made, after: done, stored)
         for i in steps.indices.reversed() {
@@ -210,7 +227,11 @@ public struct Waiting: Equatable, Sendable {
             }
         }
         steps.removeAll(where: \.parts.isEmpty)
-        take(Self.left(of: later, after: done, stored), adds: true)
+        if isClear, !later.isEmpty {
+            let rest = Self.left(of: later, after: done, stored), isSame = other == spelling
+            spell(as: other); take(isSame ? rest : rest.map { $0.onUnknownDates() }, adds: true)
+        }
+        return isClear
     }
     /// What is left of a wish once these have been saved. It is about the rows as they are then.
     public static func left(of wish: [RowChange], after done: [RowChange], _ stored: [[String: String?]]) -> [RowChange] {
@@ -224,16 +245,22 @@ public struct Waiting: Equatable, Sendable {
     public struct News: Equatable, Sendable { public let change: RowChange, now: [String: String?]; public init(_ change: RowChange, now: [String: String?]) { self.change = change; self.now = now } }
 
     /// Someone has heard of it, and wants all of it the same. From now on, the changes are about the rows as they are.
-    /// `wish`: what they have said yes to. What others change in rows that are to go, they know for all of those in that table. `whatever`: the question was about these columns and not about what is in them. A program can change that all the time.
+    /// `wish`: what they have said yes to. What others change in some of those rows, they know for all of those in that table, where it is about the same: rows that go, or other values. `whatever`: the question was about these columns and not about what is in them. A program can change that all the time.
     public mutating func insist(_ news: [News], on wish: [RowChange] = [], whatever: Bool = false) {
-        let now = Dictionary(news.map { ($0.change.id, $0.now) }, uniquingKeysWith: { $1 }); var known: [UInt32: Set<String>] = [:]
-        for n in news where n.change.kind == .gone { known[n.change.table.id, default: []].formUnion(n.now.keys) }
-        let going = Set(wish.filter { $0.kind == .gone && known[$0.table.id] != nil }.map(\.id))
-        follow(going.union(now.keys)) { c in
+        struct Place: Hashable { let table: UInt32, isGone: Bool; init(_ c: RowChange) { table = c.table.id; isGone = c.kind == .gone } }
+        let now = Dictionary(news.map { ($0.change.id, $0.now) }, uniquingKeysWith: { $1 }); var known: [Place: Set<String>] = [:]
+        for n in news { known[Place(n.change), default: []].formUnion(n.now.keys) }
+        let told = Set(wish.filter { known[Place($0)] != nil }.map(\.id))
+        follow(told.union(now.keys)) { c in
             let id = c.id; guard var new = now[id].map({ c.on($0) }) ?? c else { return nil }
-            if going.contains(id), let some = known[c.table.id] { new.hear(of: some, whatever: whatever) }
+            if told.contains(id), let some = known[Place(c)] { new.hear(of: some, whatever: whatever) }
             return new
         }
+    }
+    /// That only counts for as long as someone goes on answering. Whoever begins anew some time later is asked again.
+    public mutating func unhear() {
+        let ids = Set((made + steps.flatMap { $0.parts.flatMap { [$0.old, $0.new].compactMap(\.self) } }).filter(\.hasHeard).map(\.id))
+        follow(ids) { var c = $0; c.unhear(); return c }
     }
     /// Someone has heard of it, and leaves it like that. A row that was going to be deleted stays. That is an answer and no step of its own, so going back doesn't bring it up again.
     public mutating func yield(_ news: [News]) {
@@ -288,7 +315,8 @@ public struct Waiting: Equatable, Sendable {
         let places = places
         make { all in
             for c in changes {
-                guard let i = places[c.id] else { if adds { all.append(c) }; continue }
+                // What is written there can be what it is already.
+                guard let i = places[c.id] else { if adds { var new = c; for v in c.values { new.set(v.column, to: v.value) }; all.append(new) }; continue }
                 guard c.kind == .values else { if !all[i].isLike(c) { all[i] = c }; continue }
                 for v in c.values { all[i].set(v.column, to: v.value) }
             }

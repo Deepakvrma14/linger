@@ -125,6 +125,71 @@ extension Windows.BrowserTests {
         await run(r, b, "reset datestyle"); change(b, at(b, "2"), "name", "slow"); await run(r, b, "set datestyle to 'SQL, DMY'"); let line = b.sql; b.save(); await r.pause(0.2); #expect(b.isSaving); b.sql = line.replacingOccurrences(of: " where", with: ", due = '07/08/2026' where"); await settled(r, b); #expect(b.unsaved == 1, "\(said(b))")
         await save(r, b); if b.problem?.question != nil { await save(r, b) }; #expect(tasks(name) == "1 y 2026-06-05 0, 2 slow 2026-08-07 3600, 3 c", "\(tasks(name)), \(said(b))")
     }
+    // MARK: In the line
+
+    private static let times = "create table task (id int primary key, name text, due date, at timestamptz); insert into task values (1, 'a', '2026-02-01', '2026-12-17 09:00+00'), (2, 'b', '2026-01-02', '2026-12-17 10:00+00'), (3, 'c', null, null)"
+    /// What waits says it in one way, and the rows on screen in another. Nobody can tell which one somebody means who writes another day there.
+    @Test func aDayInTheLineIsNotAnotherDay() async {
+        let name = own(Self.times), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; func due() -> String { sql(name, "select name || ' ' || to_char(due, 'YYYY-MM-DD') from task where id = 3") }
+        await go(r, b, "task"); change(b, at(b, "3"), "due", "2026-04-03"); await run(r, b, "set datestyle to 'SQL, DMY'"); #expect(column(b, "due")[at(b, "1")] == "01/02/2026"); let old = b.sql, typed = old.replacingOccurrences(of: "2026-04-03", with: "05/06/2026"); b.sql = typed; await save(r, b)
+        #expect(due() == "" && b.sql == typed && b.problem?.text == "Dates are written differently here than in what waits." && b.problem?.hint == "Press Esc to go back to what waits, and save that first.", "\(due()), \(said(b))")
+        b.takeBackLast(); #expect(b.sql == old && b.history.first?.text == typed, "\(b.sql)")
+        // Whoever goes elsewhere finds it with ↑. And another change doesn't make it count either.
+        b.sql = typed + " "; await go(r, b, "users"); #expect(b.waiting.map(\.sql) == [old] && b.history.first?.text == typed, "\(b.waiting.map(\.sql))"); await go(r, b, "task"); await save(r, b); #expect(due() == "c 2026-04-03" && b.unsaved == 0, "\(due()), \(said(b))")
+        // Anything else in it can be put right, because the day is the same one.
+        await run(r, b, "reset datestyle"); change(b, at(b, "3"), "due", "2026-04-05"); await run(r, b, "set datestyle to 'SQL, DMY'"); #expect(b.sql == "update task set due = '2026-04-05' where id = 3", "\(b.sql)")
+        b.sql = b.sql.replacingOccurrences(of: "set due", with: "set name = 'new', due"); await save(r, b); #expect(due() == "new 2026-04-05" && b.unsaved == 0, "\(due()), \(said(b))")
+    }
+    @Test func aTimeInTheLineIsNotAnotherTime() async {
+        let name = own(Self.times), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; func time() -> String { sql(name, "select to_char(at at time zone 'UTC', 'HH24:MI') from task where id = 3") }
+        await go(r, b, "task"); change(b, at(b, "3"), "at", "2026-12-18 10:00"); await run(r, b, "set timezone to 'Asia/Kolkata'"); #expect(column(b, "at")[at(b, "1")] == "2026-12-17 14:30:00+05:30"); b.sql = b.sql.replacingOccurrences(of: "10:00", with: "16:30"); await save(r, b); #expect(time() == "" && b.unsaved == 1, "\(time()), \(said(b))")
+        b.takeBackLast(); await save(r, b); #expect(time() == "10:00", "\(said(b))")
+        // What is written while it is being saved comes after it, and then it is about the rows as they are by then.
+        change(b, at(b, "3"), "at", "2026-12-18 18:00"); await run(r, b, "reset timezone"); let other = Task.detached { LivePostgres.psql(name, "begin; update task set name = 'x' where id = 3; select pg_sleep(0.8); commit") }; await r.pause(0.3); b.save(); await r.pause(0.2); #expect(b.isSaving)
+        let typed = b.sql.replacingOccurrences(of: "18:00", with: "09:00"); b.sql = typed; _ = await other.value; await settled(r, b); #expect(time() == "12:30" && b.unsaved == 0 && b.sql == typed, "18:00 in Kolkata: \(time()), \(b.sql), \(said(b))"); b.run(); await settled(r, b); #expect(time() == "09:00", "\(time()), \(said(b))")
+    }
+    /// The server's own advice is to set how dates are written. That would change nothing for what waits.
+    @Test func theAdviceAboutDatesHelps() async {
+        let name = own(Self.times), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "task"); change(b, at(b, "3"), "due", "18/12/2026"); await save(r, b); #expect(b.problem?.text.contains("18/12/2026") == true && b.problem?.hint == "Write it like 2026-12-31. Nothing has been saved.", "\(said(b))")
+        change(b, at(b, "3"), "due", "2026-12-18"); await save(r, b); #expect(sql(name, "select due from task where id = 3") == "2026-12-18" && b.unsaved == 0, "\(said(b))"); await run(r, b, "set datestyle to 'SQL, DMY'"); change(b, at(b, "3"), "due", "12/18/2026"); await save(r, b); #expect(b.problem?.hint == "Write it like 2026-12-31. Nothing has been saved.", "\(said(b))")
+        change(b, at(b, "3"), "due", "2026-12-19"); await save(r, b); #expect(sql(name, "select due from task where id = 3") == "2026-12-19" && column(b, "due")[at(b, "3")] == "19/12/2026", "that is always understood: \(said(b))")
+    }
+    /// Someone at the server sets it for everyone while this connection is open. It only hears of that with the next answer.
+    @Test func whatIsSetAtTheServerDoesNotCountEither() async {
+        let server = LivePostgres.another(); defer { server.end() }; server.psql(Self.times); let r = Rig(); defer { r.end() }; Browser.readingTime = 0; r.home.write("config/databases.conf", "[own]\nhost = \(server.folder)\nuser = me\ndatabase = postgres\n")
+        r.model.databases.refresh(); let b = r.model.databases.browse("own"); #expect(await r.wait { b.phase == .open }, "\(b.phase)"); await go(r, b, "task"); change(b, at(b, "3"), "due", "04/03/2026"); server.psql("alter system set datestyle = 'ISO, DMY'"); server.psql("select pg_reload_conf()"); await r.pause(0.5); await save(r, b)
+        #expect(server.psql("select to_char(due, 'YYYY-MM-DD') from task where id = 3") == "2026-04-03", "the month came first where it was typed: \(said(b))")
+    }
+
+    // MARK: All ways of writing
+
+    /// A copy of a row has the same values, and the way back leads to what was there, however all of it is written.
+    /// A few of all 48 ways, and all of them with `LINGER_SEEDS`.
+    @Test(arguments: [false, true]) func everyWayOfWritingLeadsBack(isInside: Bool) async {
+        let isWhole = ProcessInfo.processInfo.environment["LINGER_SEEDS"] != nil, columns = ["d date", "ts timestamp", "tz timestamptz", "t time", "ttz timetz", "i interval", "dr daterange", "tr tstzrange", "da date[]", "tza timestamptz[]", "ia interval[]"], names = columns.map { String($0.split(separator: " ")[0]) }
+        let rows = ["'2026-02-01', '2026-02-01 03:04:05.678901', '2026-11-01 05:30:00+00', '03:04:05.000001', '03:04:05+05:30', '1 year 2 mons -3 days 04:05:06.789', '[2026-02-01,2026-03-04)', '[2026-11-01 05:30+00,2026-11-01 06:30+00]', '{2026-02-01,null,2026-01-02}', '{2026-11-01 06:30+00,2026-11-01 05:30+00}', '{-1 day +02:03:04,1 mon}'",
+                    "'0044-03-15 BC', '0044-03-15 01:02:03 BC', '1800-01-01 00:00:00+00', '24:00', '00:00:00-12:34:56', '-1 day +02:03:04', '(,2026-03-04)', '[1800-01-01 00:00+00,infinity)', '{0044-03-15 BC}', '{1800-01-01 00:00+00,infinity,-infinity}', '{-00:00:00.5,-1 year -2 mons}'",
+                    "'infinity', '-infinity', '2012-06-01 12:00+00', '00:00', '23:59:59.999999+14', '-1 day -02:03:04', 'empty', '(2012-06-01 12:00+00,2012-06-01 13:00+00)', '{}', '{2012-06-01 12:00+00}', '{}'",
+                    "'12026-02-03', '12026-02-03 01:00', '1943-07-01 00:00+00', '12:00', '12:00+00', '-10 mons +3 days -04:05:06', '[1943-07-01,infinity)', '[1943-07-01 00:00+00,1943-07-01 00:00+00]', '{12026-02-03}', '{1943-07-01 00:00+00}', '{00:00:00}'"]
+        let name = own("create table kinds (id int generated by default as identity (start with 100) primary key, name text, \(columns.joined(separator: ", "))); insert into kinds (id, name, \(names.joined(separator: ", "))) values \(rows.enumerated().map { "(\($0 + 1), 'r', \($1))" }.joined(separator: ", ")); create table before as select * from kinds"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
+        let different = "select string_agg(b.id || ': ' || (select string_agg(k.key || ' ' || coalesce(k.value, 'null') || ' instead of ' || coalesce(to_json(b) ->> k.key, 'null'), ', ') from json_each_text(to_json(a)) k where k.key <> 'id' and k.value is distinct from to_json(b) ->> k.key), '; ') from before b left join kinds a on a.name = 'c' || b.id where a is null or (\(names.map { "a." + $0 }.joined(separator: ", "))) is distinct from (\(names.map { "b." + $0 }.joined(separator: ", ")))"
+        let styles = ["ISO, MDY", "ISO, DMY", "SQL, DMY", "SQL, MDY", "German, DMY", "Postgres, DMY", "Postgres, MDY", "ISO, YMD"], zones = ["UTC", "Asia/Kolkata", "America/New_York", "Europe/Moscow", "Africa/Monrovia", "<+05:30>-05:30"], spans = ["postgres", "sql_standard", "iso_8601", "postgres_verbose"]; var wrong: [String] = [], n = 0
+        for (i, style) in styles.enumerated() { for (j, zone) in zones.enumerated() where isWhole || (i * 6 + j) % 16 == (isInside ? 3 : 11) {
+            let span = spans[(i + j) % 4], other = (styles[(i + 3) % 8], zones[(j + 1) % 6], spans[(i + j + 1) % 4]); n += 1
+            await run(r, b, "set datestyle to '\(style)'; set timezone to '\(zone)'; set intervalstyle to '\(span)'"); await go(r, b, "kinds"); guard b.page.rows.count == 4 else { wrong.append("\(style), \(zone): \(b.page.rows.count) rows, \(said(b))"); break }
+            // A copy of each, saved after it has been set differently.
+            for k in 0..<4 { let id = column(b, "id")[k]!; b.duplicateRow(k); b.sql = b.sql.replacingOccurrences(of: "('r', ", with: "('c\(id)', ") }; await go(r, b, "kinds")
+            await run(r, b, "\(isInside ? "begin; " : "")set datestyle to '\(other.0)'; set timezone to '\(other.1)'; set intervalstyle to '\(other.2)'"); b.save(); await settled(r, b)
+            if isInside { let said = said(b); b.sql = "select current_setting('datestyle') || '/' || current_setting('timezone') || '/' || current_setting('intervalstyle') as now"; b.run(); await settled(r, b); let now = b.page.rows.first?.first ?? nil; if now != "\(other.0)/\(other.1)/\(other.2)" { wrong.append("\(style), \(zone), \(span): the settings are \(now ?? "null") and were \(other)") }; if !said.contains("4 rows added") { wrong.append(said) }; await run(r, b, "commit") }
+            if b.unsaved > 0 { wrong.append("\(style), \(zone), \(span): not saved, \(said(b))"); b.takeBack() }
+            let d = sql(name, different); if !d.isEmpty { wrong.append("\(style), \(zone), \(span): \(d)") }; _ = sql(name, "delete from kinds where name <> 'r'")
+            // All of it changed to nothing, and back.
+            await run(r, b, "set datestyle to '\(style)'; set timezone to '\(zone)'; set intervalstyle to '\(span)'"); await go(r, b, "kinds"); for k in 0..<4 { for c in names { change(b, k, c, nil) } }; b.save(); await settled(r, b); if b.unsaved > 0 { wrong.append("\(style), \(zone), \(span): not emptied, \(said(b))"); b.takeBack() }
+            b.act(); await settled(r, b); let left = sql(name, "select string_agg(a.id::text, ', ') from kinds a join before b using (id) where (\(names.map { "a." + $0 }.joined(separator: ", "))) is distinct from (\(names.map { "b." + $0 }.joined(separator: ", ")))"); if !left.isEmpty { wrong.append("\(style), \(zone), \(span): the way back is wrong for \(left), \(said(b))"); _ = sql(name, "delete from kinds; insert into kinds select * from before") }
+        } }
+        #expect(wrong.isEmpty && n == (isWhole ? 48 : 3), "\(wrong.joined(separator: "\n"))")
+    }
+
     /// In such a result, the same text is two different days.
     @Test func aResultThatSetsItItselfStaysAsItIs() async {
         let name = own(Self.shifts), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "shift")

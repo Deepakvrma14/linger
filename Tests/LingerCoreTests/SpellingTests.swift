@@ -31,6 +31,41 @@ private let iso = Spelling(dates: "ISO, MDY", intervals: "postgres", zone: "UTC"
         // The same when nothing is left at all.
         w.spell(as: german); w.set([(task(1), "due")], to: "05/06/2026"); w.set([(task(1), "due")], to: "01/02/2026"); #expect(w.isEmpty && w.takes(iso)); w.spell(as: iso); w.takeBackLast(); #expect(w.isEmpty, "\(w.sql)")
     }
+    /// What was there in between, with a date in it, can't be told any more. Everything that still waits can be taken back all the same.
+    @Test func everythingThatWaitsCanBeTakenBack() {
+        func steps(_ body: (inout Waiting) -> Void) -> [String] { var w = Waiting(); w.spell(as: german); body(&w); var all = [w.spell(as: iso) ? w.sql : "no"]; while w.takeBackLast() { all.append(w.sql) }; return all }
+        let a = "update tasks set name = 'x' where id = 1", b = "update tasks set name = 'y' where id = 1"
+        #expect(steps { w in w.set([(task(1), "due")], to: "05/06/2026"); w.set([(task(1), "name")], to: "x"); w.leave([(task(1), "due")]) } == [a, ""]); #expect(steps { w in w.set([(task(1), "name")], to: "x"); w.set([(task(1), "due")], to: "05/06/2026"); w.leave([(task(1), "due")]); w.set([(task(1), "name")], to: "y") } == [b, a, ""])
+        // A row that was going to be deleted, and then not. It had a date in it, too.
+        #expect(steps { w in w.set([(task(1), "name")], to: "x"); w.remove([task(1)]); w.keep([task(1)]); w.set([(task(1), "name")], to: "y") } == [b, a, ""]); #expect(steps { w in w.set([(task(1), "due")], to: "05/06/2026"); w.remove([task(1), task(2)]); w.takeBackLast(); w.leave([(task(1), "due")]) } == [""]); #expect(steps { w in w.remove([task(1)]) } == ["no", ""])
+        #expect(steps { w in w.set([(Waiting.Row(table: shifts, facts: days, row: ["day": "01/02/2026", "who": "a"]), "who")], to: "x"); w.takeBackAll(); w.set([(task(1), "name")], to: "x") } == [a, ""])
+    }
+    /// A day someone has written can only come to it when it is clear which one it is.
+    @Test func aNewDateHasToBeClear() {
+        var w = Waiting(); w.spell(as: german); w.set([(task(1), "due")], to: "05/06/2026"); w.set([(task(2), "name")], to: "x"); func written(_ text: String) -> [RowChange] { w.read(SQLText(text).statements).changes }
+        let same = written("update tasks set due = '05/06/2026', name = 'y' where id = 1; update tasks set name = 'z' where id = 2"), other = written("update tasks set due = '2026-07-08' where id = 1"), more = written("update tasks set name = 'x', due = '2026-07-08' where id = 2"), gone = written("delete from tasks where id = 2"); #expect(same.count == 2 && other.count == 1 && more.count == 1 && gone.count == 1)
+        #expect(w.takes(same, as: iso) && w.takes(gone, as: iso) && !w.takes(other, as: iso) && !w.takes(more, as: iso) && [same, other, more, gone].allSatisfy { w.takes($0, as: german) }); w.leave([(task(1), "due")]); #expect(w.takes(more, as: iso), "no other date waits here")
+        var v = Waiting(); v.spell(as: german); var new = RowChange(tasks, facts, row: ["name": "a", "due": "05/06/2026"], kind: .new)!; v.add(new); new.row["name"] = "b"; #expect(v.takes([new], as: iso)); new.row["due"] = "2026-07-08"; #expect(!v.takes([new], as: iso) && v.takes([new], as: german))
+    }
+    /// The same for what someone has written while it was being saved.
+    @Test func whatComesAfterASaveHasToBeClearToo() {
+        for (value, way, isTaken) in [("2026-07-08", iso, false), ("08/07/2026", german, true), ("05/06/2026", iso, true)] {
+            var w = Waiting(); w.spell(as: german); w.set([(task(1), "due")], to: "05/06/2026"); let wish = w.all, later = w.read(SQLText("update tasks set due = '\(value)' where id = 1").statements).changes; #expect(later.count == 1)
+            let did = w.saved(wish, [["id": "1", "name": "a", "due": "05/06/2026"]], until: w.last, later: later, as: way); #expect(did == isTaken && w.count == (isTaken && value != "05/06/2026" ? 1 : 0), "\(value): \(w.sql)")
+        }
+    }
+    /// The rest of a row has dates in it as well. The same text as before can be another day by now, and then it is something new.
+    @Test func whatTheRestOfARowWasLikeIsForgotten() {
+        let line = "update tasks set name = 'x', due = '01/02/2026' where id = 1"
+        for other in [german, Spelling(dates: "SQL, MDY")] { var w = Waiting(); w.spell(as: german); w.set([(task(1), "name")], to: "x"); let written = w.read(SQLText(line).statements).changes; w.spell(as: other); w.take(written); #expect(w.sql == (other == german ? "update tasks set name = 'x' where id = 1" : line)) }
+        // It comes while that is being saved.
+        for (other, count) in [(german, 0), (Spelling(dates: "SQL, MDY"), 1)] {
+            var w = Waiting(); w.spell(as: german); w.set([(task(1), "name")], to: "x"); let wish = w.all, later = w.read(SQLText(line).statements).changes; w.saved(wish, [["id": "1", "name": "x", "due": "01/02/2026"]], until: w.last, later: later, as: other)
+            #expect(w.count == count && w.all.allSatisfy { $0.expected == [nil] }, "\(w.sql) with \(w.all.first?.expected ?? [])")
+        }
+        // What is on screen is known again.
+        var w = Waiting(); w.spell(as: german); w.set([(task(1), "name")], to: "x"); w.spell(as: iso); w.set([(Waiting.Row(table: tasks, facts: facts, row: ["id": "1", "name": "a", "due": "2026-02-01"]), "due")], to: "2026-06-05"); #expect(w.all[0].expected == ["a", "2026-02-01"])
+    }
     @Test func tellsWhetherADateCanBeInAStatement() {
         func has(_ s: String) -> Bool { SQLText(s).statements[0].canHaveDates }
         #expect(["update t set a = upper('x') where day = '01/02/2026'", "delete from t where at < '2026-12-17 09:00'", "delete from t where day = '1.2.26'", "update t set a = '09:00'", "update t set a = $$2026-01-02$$", "delete from t where day = date '2026-01-02'"].allSatisfy(has)); #expect(!["update t set a = null where id < 3", "update t set a = upper('x') where id = 20260102", "update t set a = 'x 1' where id = '7'", "delete from t where id = '0b1e5c3e-1f2a-4c3d-8e9f-001122334455'", "update t set a = 1 where b = 1.5 - 2 -- 01/02/2026"].contains(where: has))
