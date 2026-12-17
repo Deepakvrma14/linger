@@ -459,12 +459,14 @@ final class Postgres: @unchecked Sendable {
             switch l.replyStatus(r) {
             case 2, 9, 12:   // Rows: all of them, one, or some.
                 let columns = l.columnCount(r), isPart = l.replyStatus(r) != 2
-                if isNew { a.columns = (0..<columns).map { c in Field(name: l.columnName(r, c).map { String(cString: $0) } ?? "", type: l.columnType(r, c), table: l.columnTable(r, c), number: Int(l.columnNumber(r, c))) }; a.rows = []; isNew = false }
+                if isNew { a.command = ""; a.columns = (0..<columns).map { c in Field(name: l.columnName(r, c).map { String(cString: $0) } ?? "", type: l.columnType(r, c), table: l.columnTable(r, c), number: Int(l.columnNumber(r, c))) }; a.rows = []; isNew = false }
                 for i in 0..<l.rowCount(r) where !isEnough {
                     if a.rows.count == limit { a.hasMore = true; isEnough = true; if mayStop { cancel(state.withLockUnchecked { $0.running }) }; break }
                     a.rows.append((0..<columns).map { c in l.isNull(r, i, c) == 1 ? nil : l.value(r, i, c).map { v in String(decoding: UnsafeRawBufferPointer(start: v, count: Int(l.length(r, i, c))), as: UTF8.self) } })
                 }
-                if !isPart { a.command = l.command(r).map { String(cString: $0) } ?? ""; isNew = true; each(a) }
+                // What has been done is said with the last rows, and those can come before the end.
+                if let said = l.command(r), said.pointee != 0 { a.command = String(cString: said) }
+                if !isPart { isNew = true; each(a) }
             case 1: let said = l.command(r).map { String(cString: $0) } ?? ""; if a.columns.isEmpty { a.command = said }; isNew = true; each(Answer(command: said))
             case 3:   // It sends a file. Nobody asked for one here, so it is let through unread.
                 var line: UnsafeMutablePointer<CChar>?; while l.copyData(link, &line, 0) > 0 { l.free(line) }

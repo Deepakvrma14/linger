@@ -1107,8 +1107,8 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                     var at: SQLStatement? = isAgain ? nil : s
                     if isPart, !kept.isEmpty {
                         // What has been done isn't done again when the mistake is put right.
-                        list.forget(kept.compactMap(\.instead))
-                        if sql == job.line { var left = SQLText(sql).statements; for k in kept { if let i = left.firstIndex(where: { same($0.text, k.s.text) }) { left.remove(at: i) } }; sql = left.map(\.text).joined(separator: ";\n"); at = SQLText(sql).statements.first { same($0.text, s.text) } }
+                        let over = kept.filter { $0.instead == nil || Self.hasHit($0.command) }; list.forget(over.compactMap(\.instead))
+                        if sql == job.line { var left = SQLText(sql).statements; for k in over { if let i = left.firstIndex(where: { same($0.text, k.s.text) }) { left.remove(at: i) } }; sql = left.map(\.text).joined(separator: ";\n"); at = SQLText(sql).statements.first { same($0.text, s.text) } }
                         showLine(aboutChanges: true)
                     }
                     failed(p, at: at.flatMap { place(error, in: $0) }, job)
@@ -1118,7 +1118,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                     return
                 }
             }
-            if isPart { let isSaid = sql == job.line; list.forget(done.compactMap(\.instead)); showLine(aboutChanges: true, isForced: isSaid); if isSaid { restAt = Date() } }
+            if isPart { let isSaid = sql == job.line; list.forget(done.filter { Self.hasHit($0.command) }.compactMap(\.instead)); showLine(aboutChanges: true, isForced: isSaid); if isSaid { restAt = Date() } }
             guard isCurrent(job) || !done.isEmpty else { return }
             // Someone can have gone elsewhere meanwhile, or have written something new.
             if isCurrent(job), page === from { if let result { enter(result, job, isTyped: true); Task { await decorate(result) } } else if !isAgain, line == text { showLine(aboutChanges: false, isForced: true) } }
@@ -1190,6 +1190,8 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         return end <= (sql as NSString).length ? NSRange(location: at, length: end - at) : nil
     }
 
+    /// It did something to a row. What waits for that row isn't done by a statement that hasn't found it.
+    private static func hasHit(_ command: String) -> Bool { command.split(separator: " ").last.flatMap { Int($0) } != 0 }
     /// "UPDATE 3" and the like in words, added up where it is the same: "3 rows changed, 2 rows added".
     private static func words(_ all: [(s: SQLStatement, command: String, instead: RowChange?)]) -> String {
         var parts: [(what: String, rows: Int?)] = []

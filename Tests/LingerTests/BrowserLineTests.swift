@@ -155,4 +155,33 @@ extension Windows.BrowserTests {
         change(b, 0, "name", "Asha Roa"); b.save(); await r.pause(0.4); #expect(b.isSaving); let half = "update users set name = 'Asha R where id = \(id)"; b.sql = half; #expect(await r.wait { !b.isSaving && !b.isBusy }); #expect(b.sql == half && b.unsaved == 0, "\(b.sql)")
         b.sql = "update users set name = 'Asha Rao' where id = \(id)"; b.save(); await settled(r, b); #expect(b.problem?.text == "Nothing is waiting to be saved." && b.problem?.hint == "Press Return to run what stands here.", "\(said(b))"); b.run(); await settled(r, b); #expect(person(name, id) == "Asha Rao", "\(person(name, id)), \(said(b))")
     }
+
+    // MARK: A key that is held down
+
+    /// One press of Esc takes back one step, however long it lasts. That goes for the rows and for the line.
+    @Test func escHeldDownIsOneStep() async {
+        let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); for i in 0..<6 { change(b, i, "name", "New \(i)") }
+        let view = r.main.browserView
+        for (place, left) in [(view.grid.rows as NSView, 5), (view.field.text, 4)] {
+            r.window.makeFirstResponder(place); r.key("\u{1b}", 53); #expect(b.unsaved == left); for _ in 0..<10 { r.key("\u{1b}", 53, isRepeat: true) }
+            #expect(b.unsaved == left, "held for a second in \(type(of: place)): \(b.unsaved) changes are left")
+        }
+    }
+
+    // MARK: Statements that find nothing
+
+    /// Someone has written "returning *" behind it and runs it. By then the row is gone, so nothing has been done, and what they had entered isn't lost with it.
+    @Test func whatFindsNoRowGoesOnWaiting() async {
+        let name = own(Self.two), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "empty"); change(b, at(b, "1"), "word", "a long text"); change(b, at(b, "2"), "word", "short")
+        _ = sql(name, "delete from empty where id = 1"); b.sql = waits(b).map { $0 + " returning *" }.joined(separator: ";\n"); b.run(); await settled(r, b)
+        #expect(words(name) == "2 short" && waits(b) == ["update empty set word = 'a long text' where id = 1"] && b.remark?.text == "1 row changed", "\(words(name)), \(waits(b)), \(said(b))")
+        // The same with a mistake behind it.
+        b.sql = waits(b)[0] + " returning *;\nselect nothing"; b.run(); await settled(r, b); #expect(waits(b) == ["update empty set word = 'a long text' where id = 1"] && b.problem != nil, "\(waits(b)), in the line: \(b.sql), \(said(b))")
+    }
+    /// With "returning", the rows come in pieces, and how many there were stands in one of them.
+    @Test func whatReturnsRowsSaysHowManyThereWere() async {
+        let name = own("insert into empty select i, 'w' from generate_series(1, 450) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
+        for n in [0, 1, 199, 200, 201, 400, 450] { await run(r, b, "update empty set word = 'n\(n)' where id <= \(n) returning *"); #expect(b.page.rows.count == n && b.remark?.text == "\(n) row\(n == 1 ? "" : "s") changed", "\(n): \(b.page.rows.count), \(said(b))") }
+        await run(r, b, "insert into empty values (1000, 'a'), (1001, 'b') returning id; delete from empty where id > 999 returning id"); #expect(b.page.rows.count == 2 && b.remark?.text == "2 rows added, 2 rows deleted", "\(said(b))")
+    }
 }

@@ -161,7 +161,7 @@ final class SQLTextView: KeyTextView {
             if isIndent { text.insertText("  ", replacementRange: cursor) } else { onLeave() }
             return true
         case #selector(cancelOperation(_:)):
-            if isOpen { hideList() } else if b.isBusy { b.stop() } else if b.isAsking || b.isDraft || b.showsChanges {
+            if text.isHeld {} else if isOpen { hideList() } else if b.isBusy { b.stop() } else if b.isAsking || b.isDraft || b.showsChanges {
                 // As long as there is more to take back, the keyboard stays.
                 let isWritten = b.isDraft; b.takeBackLast()
                 if isWritten || !b.showsChanges, !b.isDraft, b.page.look != nil || !b.page.rows.isEmpty { onLeave() }

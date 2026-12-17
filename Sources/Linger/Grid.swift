@@ -499,6 +499,7 @@ extension NSImage {
         case 115: move(.min, 0)
         case 48: move(0, isShift ? -1 : 1)
         // Held down, these would go on and on.
+        case 53 where event.isARepeat: break
         case 36, 49, 51, 76, 117: if !event.isARepeat { if event.keyCode == 49 { b.showsDetails.toggle() } else if [51, 117].contains(event.keyCode) { grid.deleteChosen() } else { grid.edit() } }
         // First the answer to what someone has just been asked.
         case 53: if b.isSlow { b.stop() } else if page.anchor != nil, !b.isSaving, !b.isAsking { page.anchor = nil } else if b.canTakeBack { b.takeBackLast() } else if b.showsDetails { b.showsDetails = false } else if b.isBusy { b.stop() } else { page.cursor = nil }
