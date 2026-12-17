@@ -78,21 +78,23 @@ import UniformTypeIdentifiers
         if host.isEmpty { return problem("Where is it? The host is missing.", .host) }
         guard let number = port.isEmpty ? 5432 : Int(port), (1...65535).contains(number) else { return problem("The port has to be a number.", .port) }
         let d = Database(name: name, host: host, port: number, user: some(f.user), password: f.password.isEmpty ? nil : f.password, database: some(f.database), via: some(f.via ?? ""), isCareful: f.isDecided || f.isCareful != Database.soundsLikeProduction(name, some(f.database)) ? f.isCareful : nil, settings: f.settings)
-        if !isSure, let old = f.original, let why = lost(with: browsers(of: old)) { model.ask("Connect to “\(old)” anew?", why, "Save and Open", true) { [weak self] in if $0 { self?.save(isSure: true) } }; return false }
+        // What waits goes on waiting when only how to get in is different.
+        let open = f.original.map(browsers(of:)) ?? [], same = open.filter { b in name == f.original && b.isUnfinished && b.stays(with: b.name == name ? d : d.on(String(b.name.dropFirst(name.count + 1)))) }, others = open.filter { b in !same.contains { $0 === b } }
+        if !isSure, let why = lost(with: others) { model.ask("Connect to “\(f.original!)” anew?", why, "Connect Anew", true) { [weak self] in if $0 { self?.save(isSure: true) } }; return false }
         let before = f.original.flatMap { self[$0] }, new = DatabaseFile.saving(d, in: text, over: before?.name)
         isFilling = true; defer { isFilling = false }
         guard DatabaseFile(new).databases.contains(d), write(new) else { return problem("This couldn’t be written to \(path).", .host) }
         form = nil
         if let old = f.original {
             let isElsewhere = before.map { ($0.host, $0.port, $0.database) != (d.host, d.port, d.database) } ?? false
-            for b in browsers(of: old) { b.close(); browsers[b.name] = nil; if shown === b { shown = nil } }
+            for b in others { b.close(); browsers[b.name] = nil; if shown === b { shown = nil } }
             if old != name {
                 for key in remembered.keys where key == old || key.hasPrefix(old + "/") { let m = memory(key); remember(name + key.dropFirst(old.count)) { $0 = m } }
                 for t in model.workspace.terminals { if let n = t.database, n == old || n.hasPrefix(old + "/") { model.change(t.id) { $0.database = name + n.dropFirst(old.count) } } }
             }
             if isElsewhere { remember(name) { $0.databases = nil; $0.recentDatabases = nil } }
         }
-        isFilling = false; browse(name); return true
+        isFilling = false; browse(name); for b in same { if b === shown { b.signInAnew() } else { b.renew() } }; return true
     }
     /// What is open is closed right after this anyway.
     @ObservationIgnored private var isFilling = false
@@ -151,7 +153,7 @@ import UniformTypeIdentifiers
         let b = browsers[name] ?? Browser(name, model: model), from = shown
         browsers[name] = b; shown = b; choosesDatabase = false
         if from !== b {
-            b.come(from: from, isChosen: isChosen); from?.isLeft()
+            b.come(from: from, isChosen: isChosen); b.isSeenAgain(); from?.isLeft()
             // It has done its work once a database is chosen.
             if let from, from.isServer, from.entry == b.entry, !from.isUnfinished { from.close(); browsers[from.name] = nil }
         }
@@ -220,7 +222,7 @@ import UniformTypeIdentifiers
         let open = all.filter(\.isInTransaction), busy = all.filter { $0.isChanging && !$0.isInTransaction && $0.saving == nil }; var words: [String] = []
         if !open.isEmpty { words.append("A transaction is still open on \(names(open)), so what it has changed will be undone.") }
         if !busy.isEmpty { words.append("Something is still being changed on \(names(busy)).") }
-        for b in all where b.unsaved > 0 { words.append(b.unsaved == 1 ? "1 change on “\(b.name)” isn’t saved." : "\(b.unsaved) changes on “\(b.name)” aren’t saved.") }
+        for b in all where b.unsaved > 0 { words.append(b.unsaved == 1 ? "1 change on “\(b.name)” isn’t saved and will be lost." : "\(b.unsaved) changes on “\(b.name)” aren’t saved and will be lost.") }
         for b in all { if let file = b.saving { words.append("\(file) isn’t complete yet.") } }
         return words.isEmpty ? nil : words.joined(separator: " ")
     }

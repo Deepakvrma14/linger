@@ -17,7 +17,7 @@ import SwiftUI
             if tab == .terminals { chats.closeUp() }
             // A database lies over the terminals only while its tab is open.
             if databases.shown != nil, tab == .databases || oldValue == .databases { onArrange(); look(); refreshLine() }
-            if tab == .terminals || showsDatabase { focusTerminal() }
+            if tab == .terminals || showsDatabase { focusTerminal() }; seesDatabase()
         }
     }
     /// The window shows a database, and the terminals are behind it.
@@ -35,7 +35,9 @@ import SwiftUI
     @ObservationIgnored private var copies = 0
     var renaming: String?
     /// What lies over the terminals right now.
-    var panel: Panel? { didSet { if panel != oldValue { if panel != .question { writing = nil }; onPanel(); if oldValue == .seen { memory.close() } } } }
+    var panel: Panel? { didSet { if panel != oldValue { if panel != .question { writing = nil }; onPanel(); if oldValue == .seen { memory.close() }; if panel == nil { seesDatabase() } } } }
+    /// The database in the window has come into view again.
+    func seesDatabase() { if showsDatabase { databases.shown?.isSeenAgain() } }
     /// In the question: the answer the keyboard is on, and the one being written.
     var pointed = 0
     var writing: Int? { didSet { if writing == nil, oldValue != nil { isQuestionGone = false; refreshLine() } } }

@@ -1,5 +1,18 @@
 import Foundation
 
+/// Whether two values are the same for the server. Two texts can look the same and be made of different signs, and for Swift those are equal.
+public func same(_ a: String?, _ b: String?) -> Bool {
+    guard var a, var b else { return a == nil && b == nil }
+    return a.withUTF8 { x in b.withUTF8 { y in x.count == y.count && (x.isEmpty || memcmp(x.baseAddress!, y.baseAddress!, x.count) == 0) } }
+}
+/// A value that is only the same as another one when it is for the server, too.
+public struct Exact: Hashable, Sendable {
+    public let text: String?
+    public init(_ text: String?) { self.text = text }
+    public static func == (a: Exact, b: Exact) -> Bool { same(a.text, b.text) }
+    public func hash(into h: inout Hasher) { guard var t = text else { h.combine(0); return }; t.withUTF8 { h.combine(bytes: UnsafeRawBufferPointer($0)) } }
+}
+
 /// What someone has changed in one row of a table, and how that is written, checked and taken back.
 /// It knows the row by its key, so it still finds it when the rows are in another order.
 public struct RowChange: Equatable, Sendable {
@@ -12,14 +25,12 @@ public struct RowChange: Equatable, Sendable {
     public var row: [String: String?]
     public private(set) var kind: Kind
     public private(set) var values: [Value] = []
-    /// Someone has heard that the row has changed meanwhile, and wants it gone all the same.
-    public var isSure = false
     /// Two new rows can be the same in everything, and are still two.
     private let mark: UUID?
 
     /// The row it is about, however far it has been changed.
-    public enum ID: Hashable, Sendable { case row(UInt32, [String?]), new(UUID) }
-    public var id: ID { mark.map(ID.new) ?? .row(table.id, facts.identity.map { row[$0] ?? nil }) }
+    public enum ID: Hashable, Sendable { case row(UInt32, [Exact]), new(UUID) }
+    public var id: ID { mark.map(ID.new) ?? .row(table.id, facts.identity.map { Exact(row[$0] ?? nil) }) }
 
     /// Nil when there is no way to tell this row from others.
     public init?(_ table: Relation, _ facts: TableFacts, row: [String: String?], kind: Kind = .values) {
@@ -31,7 +42,7 @@ public struct RowChange: Equatable, Sendable {
     public subscript(column: String) -> String?? { values.first { $0.column == column }.map(\.value) }
     public mutating func set(_ column: String, to value: String?) {
         kind = .values
-        if row[column] ?? nil == value { values.removeAll { $0.column == column } } else if let i = values.firstIndex(where: { $0.column == column }) { values[i].value = value } else { values.append(Value(column, value)) }
+        if same(row[column] ?? nil, value) { values.removeAll { $0.column == column } } else if let i = values.firstIndex(where: { $0.column == column }) { values[i].value = value } else { values.append(Value(column, value)) }
     }
     /// It stays as it is, whatever that is.
     public mutating func leave(_ column: String) { values.removeAll { $0.column == column } }
@@ -40,19 +51,24 @@ public struct RowChange: Equatable, Sendable {
     /// How many things are different.
     public var count: Int { kind == .values ? values.count : 1 }
     /// Whether a row on screen is the one this is about.
-    public func fits(_ other: [String: String?]) -> Bool { kind != .new && facts.identity.allSatisfy { n in if case let v?? = other[n] { v == row[n] ?? nil } else { false } } }
+    public func fits(_ other: [String: String?]) -> Bool { kind != .new && facts.identity.allSatisfy { n in if case let v?? = other[n] { same(v, row[n] ?? nil) } else { false } } }
+    /// It gives the row another value for something by which other tables name it.
+    public var isNamedElse: Bool { kind == .values && facts.references.contains { $0.columns.contains { self[$0] != nil } } }
 
     // MARK: Together with others
 
     /// Both would do the same.
-    func isLike(_ other: RowChange) -> Bool { kind == other.kind && values.count == other.values.count && values.allSatisfy { other[$0.column] == .some($0.value) } }
+    func isLike(_ other: RowChange) -> Bool {
+        kind == other.kind && values.count == other.values.count && values.allSatisfy { v in other[v.column].map { same($0, v.value) } ?? false }
+            && (kind != .new || row.count == other.row.count && row.allSatisfy { n, v in other.row[n].map { same($0, v) } ?? false })
+    }
     /// What is left of it once another change to the same row has been saved. `stored`: the row as it is by now.
     func after(_ saved: RowChange, _ stored: [String: String?]) -> RowChange? {
         guard saved.kind == .values else { return nil }
         var new = self
-        // Someone else can have changed a value that still waits here. That has to be noticed when its turn comes.
-        for (n, v) in stored where self[n] == nil || saved[n] != nil { new.row[n] = v }
-        for v in values where saved[v.column] != nil { if saved[v.column] == .some(v.value) { new.leave(v.column) } else { new.set(v.column, to: v.value) } }
+        // What has just been written is known, and what isn't changed here doesn't matter. Anything else can be the work of someone else, and that has to be noticed when its turn comes.
+        for (n, v) in stored where saved[n] != nil || kind == .values && self[n] == nil { new.row[n] = v }
+        for v in values { if let s = saved[v.column] { if same(s, v.value) { new.leave(v.column) } else { new.set(v.column, to: v.value) } } }
         return new.isEmpty ? nil : new
     }
     /// What of it wasn't in there.
@@ -62,17 +78,19 @@ public struct RowChange: Equatable, Sendable {
         for (n, v) in stored where new[n] == nil { new.row[n] = v }
         return new.isEmpty ? nil : new
     }
+    /// The same, about the row as someone else has made it.
+    public func on(_ theirs: [String: String?]) -> RowChange? {
+        var new = self; for (n, v) in theirs { new.row[n] = v; if let mine = self[n], same(mine, v) { new.leave(n) } }
+        return new.isEmpty ? nil : new
+    }
     /// The same, leaving what someone else has made of it.
     func leaving(_ theirs: [String: String?]) -> RowChange? {
+        guard kind == .values else { return self }
         var new = self; for (n, v) in theirs { new.leave(n); new.row[n] = v }
         return new.isEmpty ? nil : new
     }
-    /// Whether someone's own statement is about the same row, or adds one to the same table.
-    func isReplaced(by text: String) -> Bool {
-        guard kind != .new else { return text.hasPrefix("insert into \(table.sql) ") }
-        let end = " where " + key
-        return (text.hasPrefix("update \(table.sql) ") || text.hasPrefix("delete from \(table.sql) ")) && (text.hasSuffix(end) || text.contains(end + " returning "))
-    }
+    /// Only these of its values.
+    func only(_ columns: (String) -> Bool) -> RowChange? { guard kind == .values else { return self }; var new = self; new.values.removeAll { !columns($0.column) }; return new.isEmpty ? nil : new }
 
     // MARK: In SQL
 
@@ -89,9 +107,9 @@ public struct RowChange: Equatable, Sendable {
         }
     }
     /// The columns that have to be as they were. Whoever deletes a row has seen all of it.
-    public var checked: [String] { switch kind { case .values: values.map(\.column); case .gone: isSure ? [] : facts.columns.map(\.name).filter(row.keys.contains); case .new: [] } }
+    public var checked: [String] { switch kind { case .values: values.map(\.column); case .gone: facts.columns.map(\.name).filter(row.keys.contains); case .new: [] } }
     /// Asks for what is there now.
-    public var check: String? { kind == .new ? nil : "select \(checked.isEmpty ? "" : checked.map(sqlName).joined(separator: ", ") + " ")from \(table.exact.sql) where \(key)" }
+    public var check: String? { kind == .new ? nil : "select \(checked.map(sqlName).joined(separator: ", ")) from \(table.exact.sql) where \(key)" }
     /// At the end of that, it keeps everyone else from changing the row until this is done.
     public var hold: String { switch kind { case .values: "for no key update"; case .gone: "for update"; case .new: "" } }
     public var expected: [String?] { checked.map { row[$0] ?? nil } }
@@ -99,6 +117,11 @@ public struct RowChange: Equatable, Sendable {
     public var look: String? { kind == .new ? nil : "select from \(table.exact.sql) where \(key)" }
     /// The columns to hear about afterwards: the server can make something else of a value, or fill in more. And what a row was like when it went.
     public var told: [String] { kind == .gone ? checked : facts.columns.map(\.name).filter { kind == .new || row.keys.contains($0) } }
+    /// Asks for the same columns once everything is done. `stored`: what has been heard about them so far. A trigger can have gone on changing the row since.
+    public func final(_ stored: [String: String?]) -> String? {
+        guard kind != .gone, let key = facts.key(of: row.merging(stored) { $1 }) else { return nil }
+        return "select \(told.map(sqlName).joined(separator: ", ")) from \(table.exact.sql) where \(key)"
+    }
 
     /// The way back. `stored` is the row as it is now. Nil when there is none, or nothing to take back.
     public func reverse(stored: [String: String?]) -> RowChange? {
@@ -107,5 +130,104 @@ public struct RowChange: Equatable, Sendable {
         case .new: return RowChange(table, facts, row: stored, kind: .gone)
         case .values: var c = RowChange(table, facts, row: row.merging(stored) { $1 }); for v in values { c?.set(v.column, to: row[v.column] ?? nil) }; return c?.isEmpty == false ? c : nil
         }
+    }
+
+    // MARK: Read from SQL
+
+    /// The same row, with what someone has written about it instead. Nil when there is something in it that can't be known, or not be checked.
+    func rewritten(_ w: WrittenChange) -> RowChange? {
+        guard w.isPlain else { return nil }
+        var new = self; new.values = []
+        switch w.verb {
+        case .delete: new.kind = .gone
+        case .update:
+            new.kind = .values
+            for (n, v) in w.values { guard row.keys.contains(n), new[n] == nil, let value = facts.read(v, for: n) else { return nil }; new.values.append(Value(n, value)) }
+        case .insert:
+            new.row = [:]
+            for (n, v) in w.values { guard facts[n] != nil, new.row[n] == nil else { return nil }; if v == .standard { continue }; guard let value = facts.read(v, for: n) else { return nil }; new.row.updateValue(value, forKey: n) }
+        }
+        return new
+    }
+    /// How many of its values stand there, too.
+    func likeness(to w: WrittenChange) -> Int { w.values.count { n, v in if case let mine?? = row[n], case let theirs?? = facts.read(v, for: n) { same(mine, theirs) } else { false } } }
+    /// What of this a statement takes the place of.
+    func replaced(by w: WrittenChange) -> RowChange? { kind == .values && w.verb == .update ? only { n in w.values.contains { $0.column == n } } : self }
+}
+
+extension TableFacts {
+    /// What is written stands for this in the column. Nil when that depends on more than what is written.
+    func read(_ value: WrittenChange.Value, for name: String) -> String?? {
+        guard let c = self[name], !c.isGenerated else { return nil }
+        switch value {
+        case .null: return .some(nil)
+        case .text(let t): return .some(t)
+        case .number(let n): return c.kind == .number ? .some(n) : nil
+        case .flag(let b): return c.kind == .flag ? .some(b ? "t" : "f") : nil
+        case .standard, .other: return nil
+        }
+    }
+}
+
+/// A change to one row, as far as it can be read from a statement.
+struct WrittenChange {
+    enum Verb { case update, delete, insert }
+    /// `standard`: what the table has for it by itself. `other`: something that has to be worked out.
+    enum Value: Equatable { case null, text(String), number(String), flag(Bool), standard, other }
+    let verb: Verb
+    private(set) var schema: String?, table: String
+    private(set) var values: [(column: String, value: Value)] = []
+    /// What the row has to have in it. Nil when it isn't as simple as that.
+    private(set) var key: [(column: String, value: Value)]?
+    /// There is nothing else in it.
+    private(set) var isPlain = true
+
+    init?(_ s: SQLStatement) {
+        let w = s.words; var i = 0
+        func word(_ t: String) -> Bool { guard w.indices.contains(i), w[i].kind == .word || w[i].kind == .keyword, w[i].value == t else { return false }; i += 1; return true }
+        func sign(_ t: String) -> Bool { guard w.indices.contains(i), w[i].kind == .symbol, w[i].value == t else { return false }; i += 1; return true }
+        func name() -> String? { guard w.indices.contains(i), [.word, .name, .keyword].contains(w[i].kind) else { return nil }; i += 1; return w[i - 1].value }
+        /// Everything up to the next of these outside of all brackets.
+        func value(upTo ends: Set<String>) -> Value {
+            let first = i; var depth = 0
+            while i < w.count { let t = w[i]; if t.kind == .symbol || t.kind == .word || t.kind == .keyword { if depth == 0, ends.contains(t.value) { break }; if t.value == "(" || t.value == "[" { depth += 1 } else if t.value == ")" || t.value == "]" { depth -= 1 } }; i += 1 }
+            let all = w[first..<i]; guard let one = all.first else { return .other }
+            if all.count == 2, one.kind == .symbol, one.value == "-", let n = all.last, n.kind == .number, isNumber(n.value) { return .number("-" + n.value) }
+            guard all.count == 1 else { return .other }
+            switch one.kind {
+            case .text: return unquoted(one.value).map(Value.text) ?? .other
+            case .number: return isNumber(one.value) ? .number(one.value) : .other
+            case .word, .keyword: return switch one.value { case "null": .null; case "true": .flag(true); case "false": .flag(false); case "default": .standard; default: .other }
+            default: return .other
+            }
+        }
+        if word("update") { verb = .update } else if word("delete"), word("from") { verb = .delete } else if word("insert"), word("into") { verb = .insert } else { return nil }
+        guard !word("only"), let first = name() else { return nil }
+        table = first; if sign(".") { guard let second = name() else { return nil }; schema = first; table = second }
+        if verb == .insert {
+            // It adds something to this table, however it is written.
+            isPlain = false; guard sign("(") else { return }
+            var names: [String] = []; repeat { guard let n = name() else { return }; names.append(n) } while sign(",")
+            guard sign(")"), word("values"), sign("(") else { return }
+            repeat { let v = value(upTo: [",", ")"]); guard values.count < names.count else { return }; values.append((names[values.count], v)) } while sign(",")
+            guard sign(")"), values.count == names.count else { return }
+        } else {
+            if verb == .update { guard word("set") else { return nil }; repeat { guard let n = name(), sign("=") else { return nil }; values.append((n, value(upTo: [",", "where", "from", "returning"]))) } while sign(",") }
+            guard word("where") else { return nil }
+            var all: [(String, Value)] = []
+            repeat { guard let n = name(), sign("=") else { return nil }; all.append((n, value(upTo: ["and", "or", "returning"]))) } while word("and")
+            if i == w.count || w[i].value == "returning" { key = all } else { return nil }
+        }
+        // Whatever comes after that is something else again.
+        isPlain = i == w.count && !values.contains { $0.value == .other }
+    }
+
+    func isAbout(_ t: Relation) -> Bool { table == t.name && (schema.map { $0 == t.schema } ?? t.isVisible) }
+    /// The row it is about. Nil when it isn't said plainly which one that is.
+    func row(of t: Relation, _ f: TableFacts) -> RowChange.ID? {
+        guard verb != .insert, isAbout(t), let key, key.count == f.identity.count else { return nil }
+        var values: [Exact] = []
+        for n in f.identity { guard let k = key.first(where: { $0.column == n }), case let v?? = f.read(k.value, for: n) else { return nil }; values.append(Exact(v)) }
+        return .row(t.id, values)
     }
 }

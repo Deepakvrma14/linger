@@ -21,7 +21,7 @@ import SwiftUI
         super.init(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         wantsLayer = true; clipsToBounds = true; edge.wantsLayer = true
         for v in [steps, field, more, message, tools, grid, empty, details, edge, cover, bar] as [NSView] { addSubview(v) }
-        field.onHeight = { [weak self] in self?.needsLayout = true }; field.onRun = { [weak self] in self?.finishEditing { !$0.showsChanges } }
+        field.onHeight = { [weak self] in self?.needsLayout = true }; field.onRun = { [weak self] in self?.finishEditing() }
         field.onLeave = { [weak self] in self?.grid.chooseFirst(); self?.focusRows() }; field.onFocus = { [weak self] in self?.wasInField = true }; grid.rows.onFocus = { [weak self] in self?.wasInField = false }
     }
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -94,12 +94,13 @@ import SwiftUI
     private var wasInField = false
     func focusField() { guard let window, !isHidden else { return }; window.makeFirstResponder(field.text) }
     func focusSearch() { browser?.page.showsStructure = false; state.searches += 1 }
-    /// What someone is still writing in a cell counts. `keepsLine`: what stands in the line stays there, although there is one more change.
-    private func finishEditing(_ keepsLine: (Browser) -> Bool) {
+    /// Return in the line. What someone is still writing in a cell waits from then on, and what they see in the line is still what is run.
+    private func finishEditing() {
         guard let b = browser, grid.editor != nil else { return }
-        let line = keepsLine(b) ? b.sql : nil; grid.finishEditing(); if let line { b.sql = line }
+        let line = b.savesFromLine ? nil : b.sql; grid.finishEditing(); if let line, b.sql != line { b.sql = line }
     }
-    func saveChanges() { finishEditing(\.isDraft); browser?.save() }
+    /// What someone is still writing in a cell counts.
+    func saveChanges() { grid.finishEditing(); browser?.save() }
     var hasChanges: Bool { browser?.waiting.isEmpty == false || grid.editor != nil }
     private func edit(_ column: String) { guard let p = browser?.page, let r = p.cursor?.row, let c = p.columns.firstIndex(where: { $0.name == column }) else { return }; grid.choose(GridPlace(row: r, column: c)); window?.makeFirstResponder(grid.rows); DispatchQueue.main.async { self.grid.edit() } }
     /// What the keyboard is in belongs to the database.
@@ -160,7 +161,7 @@ struct MessageLine: View {
     @Environment(\.theme) private var theme
 
     static func height(_ b: Browser, width: Double) -> Double {
-        if let p = b.problem { let lines = [p.text, p.detail, p.hint].compactMap(\.self).reduce(0) { $0 + min(3, Int(Double($1.count) * 6.6 / max(200, width - 60)) + 1) }; return Double(lines) * 17 + 13 }
+        if let p = b.problem { let lines = [(p.text, 5), (p.detail, 3), (p.hint, 3)].reduce(0) { n, s in n + (s.0.map { min(s.1, Int(Double($0.count) * 6.6 / max(200, width - 60)) + 1) } ?? 0) }; return Double(lines) * 17 + 13 }
         return b.saving != nil || b.isInTransaction || b.isTransactionBroken ? 30 : 0
     }
 
@@ -169,7 +170,7 @@ struct MessageLine: View {
             if let p = browser.problem {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(theme.error.color)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(p.text).foregroundStyle(theme.text.color).lineLimit(3)
+                    Text(p.text).foregroundStyle(theme.text.color).lineLimit(5)
                     if let d = p.detail { Text(d).foregroundStyle(theme.muted.color).lineLimit(3) }
                     if let h = p.hint { Text(h).foregroundStyle(theme.muted.color).lineLimit(3) }
                 }

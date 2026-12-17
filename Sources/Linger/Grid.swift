@@ -94,8 +94,6 @@ extension NSImage {
     private var shown: (page: ObjectIdentifier, version: Int, columns: [GridColumn], cursor: GridPlace?)?
     private var watch: Watch?
     private(set) var editor: CellEditor?
-    /// What is being written there. Its row can move meanwhile.
-    private var writing: Browser.Cell?
     /// The next choice doesn't move what is on screen, or goes sideways even when whole rows are chosen.
     private var staysPut = false, goesAside = false
     static let headerHeight = 31.0
@@ -268,12 +266,12 @@ extension NSImage {
             popUp(menu, at); return
         }
         let shownText = value.map { v in column.type == "jsonb" ? jsonLines(v).map { $0.map(\.text).joined() } ?? v : v } ?? ""
-        writing = cell
+        b.writing = cell
         let e = CellEditor(shownText, font: column.kind == .json || column.kind == .uuid ? style.mono : style.font, style: style, isRight: column.kind == .number, cell: rect(at), in: rows.visibleRect) { [weak self] text, way in
             guard let self else { return }
-            editor?.removeFromSuperview(); editor = nil; writing = nil
+            let cell = b.writing ?? cell; editor?.removeFromSuperview(); editor = nil; b.writing = nil
             if way != .elsewhere { window?.makeFirstResponder(rows) }
-            if let text, text != shownText { b.change([cell], to: text) }
+            if let text, !same(text, shownText) { b.change([cell], to: text) }
             if way == .right { step(1) } else if way == .left { step(-1) }
         }
         editor = e; rows.addSubview(e); e.begin()
@@ -286,7 +284,7 @@ extension NSImage {
     }
     /// The rows have been read again, and the one that is being written in can be in another place.
     private func followEditor() {
-        guard let e = editor, let writing, let b = browser else { return }
+        guard let e = editor, let b = browser, let writing = b.writing else { return }
         if let at = b.place(of: writing) { e.move(to: rect(at), in: rows.visibleRect) } else { finishEditing() }
     }
     /// Takes the chosen values away, or the rows when they are chosen as a whole.

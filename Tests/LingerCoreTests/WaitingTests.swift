@@ -52,7 +52,7 @@ private extension Waiting {
     @Test func whoeverNamesARowGoesBeforeIt() {
         var w = Waiting(); w.remove([Self.group(1), Self.group(3, in: 2), Self.group(2, in: 1), Self.group(4)]); #expect(w.words == "3.gone 2.gone 1.gone 4.gone", "\(w.words)"); #expect(w.sql.hasPrefix("delete from groups where id = 3;"), "the line says it like that, too")
         w.takeBackAll(); w.remove([Self.group(1)]); w.remove([Self.group(8)]); w.remove([Self.person(70, in: 1), Self.person(71, in: nil)]); #expect(w.words == "70.gone 1.gone 8.gone 71.gone", "also in another table, and later, \(w.words)"); w.takeBackLast(); #expect(w.words == "1.gone 8.gone"); w.takeBackLast(); #expect(w.words == "1.gone")
-        w.set([(Self.person(70, in: 1), "name")], to: "X"); #expect(w.words == "1.gone 70.name=X"); w.set([(Self.person(70, in: 1), "team")], to: "4"); #expect(w.words == "70.name=X 70.team=4 1.gone", "it doesn't name that any more, \(w.words)")
+        w.set([(Self.person(70, in: 1), "name")], to: "X"); #expect(w.words == "70.name=X 1.gone", "it may go along with that one, and then there is nothing left to change"); w.set([(Self.person(70, in: 1), "team")], to: "4"); #expect(w.words == "70.name=X 70.team=4 1.gone", "it doesn't name that any more, \(w.words)")
         w.takeBackAll(); w.remove([Self.group(1, in: 2), Self.group(2, in: 1), Self.group(5, in: 5)]); #expect(w.count == 3 && Set(w.words.split(separator: " ")) == ["1.gone", "2.gone", "5.gone"], "there is no right order in a circle")
     }
     @Test func aValueIsFreeBeforeSomeoneElseGetsIt() {
@@ -106,24 +106,88 @@ private extension Waiting {
 
     // MARK: What someone else has done
 
-    @Test func oneStepBackLeavesTheirs() {
-        var w = Waiting(); w.set(1, "name", "A"); w.set(1, "plan", "B"); w.set(1, "note", "C"); w.meet(w.all[0], ["name": "Theirs"]); #expect(w.count == 3 && w.base(1, "name") == "Theirs")
-        w.takeBackLast(); #expect(w.words == "1.plan=B 1.note=C", "\(w.words)"); w.takeBackLast(); #expect(w.words == "1.plan=B", "\(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast())
-        w.set(1, "name", "A"); w.set(1, "plan", "B"); w.meet(w.all[0], ["name": "Theirs", "plan": "gold"]); w.takeBackLast(); #expect(w.isEmpty, "both at once, as it was said"); w.set(1, "name", "A"); w.meet(w.all[0], ["name": "A"]); #expect(w.isEmpty, "they have had the same idea")
+    private func news(_ c: RowChange, _ now: [String: String?]) -> [Waiting.News] { [Waiting.News(c, now: now)] }
+
+    @Test func whoLeavesTheirsChangesOnlyTheRest() {
+        var w = Waiting(); w.set(1, "name", "A"); w.set(1, "plan", "B"); w.set(1, "note", "C"); w.yield(news(w.all[0], ["name": "Theirs"])); #expect(w.words == "1.plan=B 1.note=C" && w.base(1, "name") == "Theirs", "\(w.words)")
+        w.takeBackLast(); #expect(w.words == "1.plan=B", "an answer is no step, so it doesn't come back, \(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast())
+        w.set(1, "name", "A"); w.set(1, "plan", "B"); w.yield(news(w.all[0], ["name": "Theirs", "plan": "gold"])); #expect(w.isEmpty && !w.takeBackLast())
     }
-    @Test func oneStepBackKeepsTheRowAfterAWarning() {
-        var w = Waiting(); w.set(1, "name", "A"); w.remove([line(1)]); w.set(2, "name", "B"); w.meet(w.all[0], ["plan": "gold"]); #expect(w.words == "1.gone 2.name=B" && w.all[0].isSure && w.base(1, "plan") == "gold"); w.takeBackLast(); #expect(w.words == "2.name=B 1.name=A" || w.words == "1.name=A 2.name=B", "\(w.words)"); w.takeBackLast(); #expect(w.words == "1.name=A", "\(w.words)")
-        w.takeBackAll(); w.remove([line(1)]); w.remove([line(2)]); w.set(3, "name", "C"); w.ask(about: w.all.filter { $0.kind == .gone }); w.takeBackLast(); #expect(w.words == "3.name=C", "what was asked about goes first, \(w.words)"); w.takeBackLast(); #expect(w.isEmpty)
+    @Test func whoInsistsChangesWhatIsThereNow() {
+        var w = Waiting(); w.set(1, "name", "A"); w.set(1, "plan", "B"); w.insist(news(w.all[0], ["name": "Theirs"])); #expect(w.words == "1.name=A 1.plan=B" && w.base(1, "name") == "Theirs" && w.base(1, "plan") == "free", "\(w.words)")
+        w.takeBackLast(); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast(), "the steps are the same ones"); w.set(1, "name", "A"); w.insist(news(w.all[0], ["name": "A"])); #expect(w.isEmpty && !w.takeBackLast(), "they have had the same idea")
+        w.remove([line(1)]); w.insist(news(w.all[0], ["plan": "gold"])); #expect(w.words == "1.gone" && w.base(1, "plan") == "gold" && w.all[0].expected == ["1", "Old", "gold", nil], "what happens to it after that is news again")
+    }
+    @Test func aRowThatIsSparedHasItsChangesAgain() {
+        var w = Waiting(); w.set(1, "name", "A"); w.remove([line(1)]); w.set(2, "name", "B"); w.yield(news(w.all.first { $0.kind == .gone }!, ["plan": "gold"])); #expect(w.words == "1.name=A 2.name=B", "\(w.words)"); w.takeBackLast(); #expect(w.words == "1.name=A", "\(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast(), "it isn't going to be deleted once more")
+        w.remove([line(1)]); w.remove([line(2), line(4)]); w.set(3, "name", "C"); w.spare(w.all.filter { $0.kind == .gone }); #expect(w.words == "3.name=C", "\(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast())
+        w.remove([line(1), line(2)]); w.spare([w.all[0]]); #expect(w.words == "2.gone"); w.takeBackLast(); #expect(w.isEmpty); w.remove([line(1)]); w.keep([line(1)]); w.remove([line(1)]); w.spare(w.all); #expect(w.isEmpty, "\(w.words)"); w.takeBackLast(); #expect(w.words == "1.gone"); w.takeBackLast(); #expect(w.isEmpty)
     }
     @Test func whatIsAboutARowThatIsGoneGoesWithIt() {
         var w = Waiting(); w.set(1, "name", "A"); w.set([(line(1), "note"), (line(2), "note")], to: "n"); w.drop([w.all[0]]); #expect(w.words == "2.note=n"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast())
     }
-    @Test func runningItByHandReplacesIt() {
-        var w = Waiting(); w.set(1, "name", "A"); w.set(2, "name", "B"); w.remove([line(3)]); w.add(RowChange(users, facts, row: ["name": "n"], kind: .new)!); w.set(1, "name", "C", of: orders); let all = w.sql.components(separatedBy: ";\n"); #expect(all.count == 5)
-        func left(_ s: String...) -> String { var c = w; c.drop(w.replaced(by: s)); return c.words }
-        #expect(left("update users set name = 'Other', plan = 'x' where id = 1") == "2.name=B 3.gone new 1.name=C" && left("delete from users where id = 2") == "1.name=A 3.gone new 1.name=C" && left("update users set name = 'x' where id = 12", "update users set name = 'x'", "select * from users where id = 1", "insert into orders (name) values ('n')") == w.words)
-        #expect(left("insert into users (name) values ('other')") == "1.name=A 2.name=B 3.gone 1.name=C" && left(all[0], all[4]) == "2.name=B 3.gone new" && left("update users set name = 'x' where id = 1 returning *") == "2.name=B 3.gone new 1.name=C")
-        var two = Waiting(); two.add(RowChange(users, facts, row: ["name": "a"], kind: .new)!); two.add(RowChange(users, facts, row: ["name": "b"], kind: .new)!); #expect(two.replaced(by: ["insert into users (name) values ('b')"]).map(\.sql) == ["insert into users (name) values ('b')"] && two.replaced(by: ["insert into users (name) values ('c')"]).count == 1)
+
+    // MARK: Written differently in the line
+
+    private func read(_ w: Waiting, _ text: String) -> Waiting.Reading { w.read(SQLText(text).statements) }
+    /// What waits after all of it has been taken over, and what is going to be saved then.
+    private func taken(_ w: Waiting, _ text: String) -> (words: String, wish: String, typed: Int) { var c = w; let r = read(w, text); c.take(r.changes); var wish = c.still(r.changes).map(\.sql).joined(separator: "; "); wish = wish.replacingOccurrences(of: "update users set ", with: ""); return (c.words, wish, r.typed.count) }
+
+    @Test func whatIsWrittenDifferentlyIsTakenOver() {
+        var w = Waiting(); w.set(1, "name", "A"); w.set(2, "plan", "B"); w.remove([line(3)]); #expect(w.sql == "update users set name = 'A' where id = 1;\nupdate users set plan = 'B' where id = 2;\ndelete from users where id = 3")
+        let same = taken(w, w.sql); #expect(same.words == w.words && same.typed == 0 && read(w, w.sql).changes.map(\.sql) == w.all.map(\.sql)); var c = w; c.take(read(w, w.sql).changes); #expect(c.last == w.last, "nothing is different, so that is no step")
+        c.take(read(w, w.sql.replacingOccurrences(of: "'A'", with: "'Älter, it''s ; me'")).changes); #expect(c.words == "1.name=Älter, it's ; me 2.plan=B 3.gone", "\(c.words)"); c.takeBackLast(); #expect(c.words == w.words, "all of it is one step")
+        #expect(taken(w, "UPDATE Users SET\n  \"name\"=null , note = 'n'\nWHERE id=1 -- yes\n; delete from public.users where id = 2; delete from users where id = 3;") == ("1.name=null 1.note=n 2.gone 3.gone", "name = null, note = 'n' where id = 1; delete from users where id = 2; delete from users where id = 3", 0), "\(taken(w, "UPDATE Users SET\n  \"name\"=null , note = 'n'\nWHERE id=1 -- yes\n; delete from public.users where id = 2; delete from users where id = 3;"))")
+        #expect(taken(w, "update users set name = 'A' where id = 1; update users set plan = 'B' where id = 2; update users set name = 'stays' where id = 3").words == "1.name=A 2.plan=B 3.name=stays"); #expect(taken(w, w.sql.replacingOccurrences(of: "'A'", with: "'Old'")).words == "2.plan=B 3.gone", "it is as it was")
+    }
+    /// Nobody has said that it isn't wanted any more.
+    @Test func whatIsntInTheLineGoesOnWaiting() {
+        var w = Waiting(); w.set(1, "name", "A"); w.set(1, "plan", "B"); w.remove([line(2)]); let part = taken(w, "update users set plan = 'C', note = 'n' where id = 1"); #expect(part == ("1.name=A 1.plan=C 1.note=n 2.gone", "plan = 'C', note = 'n' where id = 1", 0), "\(part)")
+        #expect(taken(w, "delete from users where id = 2") == ("1.name=A 1.plan=B 2.gone", "delete from users where id = 2", 0)); #expect(read(w, "").isEmpty && read(w, " ; -- nothing").isEmpty)
+    }
+    @Test func aNewRowCanBeMadeDifferent() {
+        var w = Waiting(); w.add(RowChange(users, facts, row: ["name": "a", "note": "n"], kind: .new)!); w.add(RowChange(users, facts, row: ["name": "b"], kind: .new)!); w.add(RowChange(orders, facts, row: ["name": "o"], kind: .new)!); let all = w.sql.components(separatedBy: ";\n"); #expect(all == ["insert into users (name, note) values ('a', 'n')", "insert into users (name) values ('b')", "insert into orders (name) values ('o')"])
+        func lines(_ s: String) -> [String] { var c = w; let r = read(w, s); #expect(r.typed.isEmpty); c.take(r.changes); #expect(c.still(r.changes).count == r.changes.count); return c.all.map(\.sql) }
+        #expect(lines([all[0], "insert into users (id, name, note) values (77, 'c', default)", all[2]].joined(separator: ";")) == [all[0], "insert into users (id, name) values (77, 'c')", all[2]], "what is exactly as it was isn't the one that was changed"); #expect(lines("insert into users (name) values ('z')")[0] == "insert into users (name) values ('z')" && lines("insert into orders (id) values (5)") == [all[0], all[1], "insert into orders (id) values (5)"])
+        var c = w; c.take(read(w, "insert into users (name) values (null)").changes); #expect(c.all[0].row == ["name": nil]); c.takeBackLast(); #expect(c.all.map(\.sql) == all)
+    }
+    /// It can only be run as it is, and then it is there instead of what waited.
+    @Test func whatHasToBeWorkedOutIsTyped() {
+        var w = Waiting(); w.set(1, "name", "A"); w.set(1, "plan", "B"); w.set(1, "name", "C", of: orders); w.remove([line(2)]); w.add(RowChange(users, facts, row: ["name": "n"], kind: .new)!); let before = w.words
+        func left(_ s: String) -> String { var c = w; let r = read(w, s); #expect(r.changes.isEmpty && r.typed.count == 1, "\(s)"); c.forget(r.typed.compactMap(\.instead)); return c.words }
+        #expect(left("update users set name = upper(name) where id = 1") == "1.plan=B 1.name=C 2.gone new" && left("update users set name = 'x', plan = plan || 'x' where id = 1 returning *") == "1.name=C 2.gone new" && left("update users set name = 'x' where id = 1 returning *") == "1.plan=B 1.name=C 2.gone new", "\(left("update users set name = upper(name) where id = 1"))")
+        #expect(left("delete from users where id = 2 returning id") == "1.name=A 1.plan=B 1.name=C new" && left("insert into users (name) values (upper('n'))") == "1.name=A 1.plan=B 1.name=C 2.gone" && left("insert into users (name) values ('n') on conflict do nothing") == "1.name=A 1.plan=B 1.name=C 2.gone" && ["insert into users values (1)", "insert into users default values", "insert into users (name, plan) select name, plan from users limit 1", "insert into users (name) values ('a'), ('b')"].allSatisfy { left($0) == "1.name=A 1.plan=B 1.name=C 2.gone" } && left("update users set note = now() where id = 1") == before)
+        for s in ["select * from users where id = 1", "update users set name = 'x'", "update users set name = 'x' where id = 12", "update users set name = 'x' where id = 1 or true", "update users set name = 'x' where id > 1", "update users set name = 'x' where id = 1 and name = 'Old'", "update users u set name = 'x' where id = 1", "update only users set name = 'x' where id = 1", "update users set (name) = ('x') where id = 1", "update users set name = 'x' from orders where id = 1",
+                  "update other.users set name = 'x' where id = 1", "update people set name = 'x' where id = 1", "delete from users", "delete from users using orders where id = 2", "insert into orders (name) values ('n')", "insert into orders values (1)", "with x as (select 1) delete from users where id = 2", "truncate users", "update users set name = 'x' where id = 1 and id = 1"] { #expect(left(s) == before, "\(s)") }
+        #expect(left("update users set nothing = 'x' where id = 1") == before && left("update users set name = 5 where id = 1") == "1.plan=B 1.name=C 2.gone new", "a number in a text may be written differently by the server"); #expect(left("update users set name = 'a', name = 'b' where id = 1").hasPrefix("1.plan=B")); let two = read(w, "select 1; delete from users where id = 2; update users set name = name || 'x' where id = 1"); #expect(two.changes.count == 1 && two.typed.map(\.statement.text) == ["select 1", "update users set name = name || 'x' where id = 1"] && two.typed[0].instead == nil)
+    }
+    /// Of several new rows, the one that has most of it is the one that was written differently.
+    @Test func findsTheNewRowThatIsMeant() {
+        var w = Waiting(); for n in ["a", "b", "c"] { w.add(RowChange(users, facts, row: ["name": n, "plan": "free", "note": n + n], kind: .new)!) }; let all = w.all.map(\.sql)
+        func changed(_ s: String) -> [String?] { let r = read(w, s); #expect(r.typed.isEmpty && r.changes.count == 1, "\(s)"); return r.changes.map { c in w.all.firstIndex { $0.id == c.id }.map { ["a", "b", "c"][$0] } } }
+        #expect(changed("insert into users (name, plan, note) values ('b', 'pro', 'bb')") == ["b"] && changed("insert into users (name, plan, note) values ('x', 'free', 'cc')") == ["c"] && changed("insert into users (name) values ('z')") == ["a"], "when nothing speaks for another one, it's the first"); #expect(changed(all[2]) == ["c"])
+        let r = read(w, "insert into users (name, plan, note) values ('c', 'free', upper('cc'))"); #expect(r.typed.first?.instead?.id == w.all[2].id)
+    }
+    /// Whatever can wait here is read again as exactly that.
+    @Test func everyValueIsReadAsItWasWritten() {
+        let kinds: [(String, [String?])] = [("bigint", ["0", "-5", "9223372036854775807", nil]), ("integer", ["40.5", "1e3", "", "forty", "-1"]), ("numeric", ["0.10", "-1.5e-7", "NaN"]), ("real", ["0.1", "-3"]), ("boolean", ["t", "f", nil]), ("text", ["", " ", "it's", "a\\b\nc", "null", "'';--", "Zoë 👩🏽‍🚀", "$$", "e'x'", "caf\u{e9}", "cafe\u{301}", nil]), ("jsonb", ["{\"a\": [1, \"it's\"]}", "5"]), ("timestamp with time zone", ["2026-01-01 00:00:00+00"]), ("bytea", ["\\x00ff"]), ("text[]", ["{a,\"b c\"}"])]
+        for (i, (type, values)) in kinds.enumerated() {
+            let f = TableFacts(columns: [column("id", required: true), Column(number: 2, name: "Odd \"one\"", type: type)], primaryKey: ["id"]), t = Relation(id: 5, schema: "Other", name: "order", isVisible: i % 2 == 0)
+            for v in values {
+                var c = RowChange(t, f, row: ["id": "-7", "Odd \"one\"": "before"])!; c.set("Odd \"one\"", to: v); var w = Waiting(); w.set([(Waiting.Row(table: t, facts: f, row: ["id": "-7", "Odd \"one\"": "before"]), "Odd \"one\"")], to: v); w.add(RowChange(t, f, row: ["Odd \"one\"": v], kind: .new)!)
+                for s in [w.all[0].sql + " ", w.all[0].sql.replacingOccurrences(of: " where ", with: "  where ")] { let r = read(w, s); #expect(r.typed.isEmpty && r.changes.count == 1 && r.changes[0].sql == c.sql, "\(s) → \(r.changes.map(\.sql))") }
+                let new = read(w, w.all[1].sql.replacingOccurrences(of: ") values (", with: ")  values ( ")); #expect(new.typed.isEmpty && new.changes.map(\.sql) == [w.all[1].sql], "\(w.all[1].sql) → \(new.changes.map(\.sql))")
+            }
+        }
+    }
+    @Test func readsALongLineQuickly() {
+        var w = Waiting(); w.set((1...4000).map { (line($0), "name") }, to: "A"); let text = w.sql.replacingOccurrences(of: "'A'", with: "'B'"), start = Date(), r = read(w, text); #expect(r.changes.count == 4000 && r.typed.isEmpty); w.take(r.changes); #expect(w.all.allSatisfy { $0["name"] == "B" } && Date().timeIntervalSince(start) < 4, "\(Date().timeIntervalSince(start)) s")
+    }
+    /// Two texts can look the same and be different ones for the server.
+    @Test func whatOnlyLooksTheSameIsDifferent() {
+        let composed = "caf\u{e9}", apart = "cafe\u{301}"; #expect(composed == apart && !same(composed, apart) && same(apart, "cafe\u{301}") && same(nil, nil) && !same(nil, "") && same("", "") && Set([Exact(composed), Exact(apart), Exact(nil), Exact("")]).count == 4)
+        let f = TableFacts(columns: [Column(number: 1, name: "path", type: "text", isRequired: true), column("note")], primaryKey: ["path"]), t = Relation(id: 6, name: "files"); func file(_ p: String) -> Waiting.Row { Waiting.Row(table: t, facts: f, row: ["path": p, "note": "n"]) }
+        var w = Waiting(); w.set([(file(composed), "note")], to: "A"); w.set([(file(apart), "note")], to: "B"); #expect(w.all.count == 2 && w.all[1].fits(["path": apart]) && !w.all[1].fits(["path": composed])); w.set([(file(composed), "path")], to: apart); #expect(w.count == 3, "that is a change, too")
     }
 
     // MARK: Whatever someone does
@@ -154,7 +218,7 @@ private extension Waiting {
             for c in all {
                 guard let now = there[place(c)] else { w.drop([c]); note("gone"); return }
                 let theirs = c.checked.filter { (now[$0] ?? nil) != (c.row[$0] ?? nil) }
-                if !theirs.isEmpty { note("they \(theirs)"); let said = Dictionary(uniqueKeysWithValues: theirs.map { ($0, now[$0] ?? nil) }); if c.kind == .values { for t in theirs where w.all.contains(where: { $0.id == c.id && $0[t] != nil }) { base[place(c, t)] = .some(said[t]!) } }; w.meet(c, said); return }
+                if !theirs.isEmpty { note("they \(theirs)"); let said = Dictionary(uniqueKeysWithValues: theirs.map { ($0, now[$0] ?? nil) }); if c.kind == .values || w.all.contains(where: { $0.id == c.id }) { for t in theirs { if base[place(c, t)] != nil { base[place(c, t)] = .some(said[t]!) } } }; if Bool.random(using: &dice) { w.insist([.init(c, now: said)]); note("all the same") } else { w.yield([.init(c, now: said)]); note("leave theirs"); #expect(!w.all.contains { o in o.id == c.id && (o.kind == .gone || c.kind == .values && theirs.contains { o[$0] != nil }) }, "seed \(seed) after \(done)") }; return }
             }
             var stored: [[String: String?]] = []
             for c in all {
@@ -183,7 +247,7 @@ private extension Waiting {
                 // Someone else is quicker, and while it is being saved, more is changed here.
                 let wish = w.all, until = w.last, other = all.randomElement(using: &dice)!; if there[other] != nil, Bool.random(using: &dice) { there[other]![column] = "theirs \(n)" }
                 note("save, and meanwhile \(column), they \(other)"); w.set(all.filter { _ in Bool.random(using: &dice) }.map { (shown($0), column) }, to: value); look(before); if Bool.random(using: &dice) { w.remove([shown(p)]); look(before) }; save(wish, until: until)
-            default: if let c = w.all.filter({ $0.kind == .gone }).first { note("ask"); w.ask(about: [c]) }
+            default: if let c = w.all.filter({ $0.kind == .gone }).first { note("spare"); w.spare([c]); #expect(!w.all.contains { $0.id == c.id && $0.kind == .gone }) }
             }
             look(before); if isValue { for c in before.all where c.kind == .gone { #expect(w.all.contains { $0.id == c.id && $0.kind == .gone }, "a value is no reason to keep a row, seed \(seed) after \(done)") } }
         }

@@ -74,7 +74,7 @@ import os
         let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); func now(_ id: Int) -> String { LivePostgres.psql(name, "select name from users where id = \(id)") }; func left() -> String { LivePostgres.psql(name, "select count(*) from plain") }
         let a = try await p.edit([rename(2, from: "Chitra Iyer", to: "Zoë")]); #expect(a.count == 1 && a[0].rows == [["Zoë", "2"]] && a[0].command == "UPDATE 1" && p.transaction == .none && now(2) == "Zoë")
         // Someone else has been faster.
-        let e = await edit(p, rename(2, from: "Chitra Iyer", to: "Max")); #expect(e?.code == Postgres.Problem.changed && e?.found == ["Zoë"] && e?.index == 0 && p.transaction == .none && now(2) == "Zoë", "\(String(describing: e))"); #expect(await edit(p, rename(9999, from: "x", to: "Max"))?.code == Postgres.Problem.gone)
+        let e = await edit(p, rename(2, from: "Chitra Iyer", to: "Max")); #expect(e?.code == Postgres.Problem.changed && e?.clashes == [.init(index: 0, found: ["Zoë"])] && e?.index == 0 && p.transaction == .none && now(2) == "Zoë", "\(String(describing: e))"); #expect(await edit(p, rename(9999, from: "x", to: "Max"))?.code == Postgres.Problem.gone)
         // It would have hit more, or nothing at all.
         let many = await edit(p, .init(sql: "delete from plain where a in (3, 4)")); #expect(many?.code == Postgres.Problem.several && many?.text.contains("2 rows") == true && left() == "30", "\(String(describing: many))"); #expect(await edit(p, .init(sql: "delete from users where id = 9999"))?.code == Postgres.Problem.gone)
         // In someone's own transaction, everything else in it stays.
@@ -83,9 +83,42 @@ import os
     }
     @Test func severalEditsAreMadeTogether() async throws {
         let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); func names() -> String { LivePostgres.psql(name, "select string_agg(name, ',' order by id) from users where id in (2, 3)") }
-        let e = await edit(p, rename(2, from: "Chitra Iyer", to: "A"), rename(3, from: "someone", to: "B")); #expect(e?.index == 1 && e?.code == Postgres.Problem.changed && e?.found == ["Dev Okafor"] && names() == "Chitra Iyer,Dev Okafor", "\(names())")
+        let e = await edit(p, rename(2, from: "Chitra Iyer", to: "A"), rename(3, from: "someone", to: "B")); #expect(e?.index == 1 && e?.code == Postgres.Problem.changed && e?.clashes == [.init(index: 1, found: ["Dev Okafor"])] && names() == "Chitra Iyer,Dev Okafor", "\(names())")
         let wrong = await edit(p, rename(2, from: "Chitra Iyer", to: "A"), .init(sql: "update users set age = 'old' where id = 3")); #expect(wrong?.index == 1 && wrong?.code == "22P02" && wrong?.position == 24 && names() == "Chitra Iyer,Dev Okafor", "\(String(describing: wrong))")
-        #expect(await edit(p, rename(2, from: "Chitra Iyer", to: "A"), rename(3, from: "Dev Okafor", to: "B"), rename(2, from: "A", to: "C")) == nil); #expect(names() == "C,B"); p.close()
+        #expect(await edit(p, rename(2, from: "Chitra Iyer", to: "A"), rename(3, from: "Dev Okafor", to: "B"), .init(sql: "update users set age = 41 where id = 2")) == nil); #expect(names() == "A,B"); p.close()
+    }
+    @Test func saysEverythingThatIsInTheWayAtOnce() async throws {
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name), e = await edit(p, rename(2, from: "x", to: "A"), rename(3, from: "Dev Okafor", to: "B"), rename(9999, from: "y", to: "C"), rename(4, from: nil, to: "D"))
+        #expect(e?.clashes.map(\.index) == [0, 2, 3] && e?.clashes.map(\.found).first == ["Chitra Iyer"] && e?.clashes[1].found == nil && e?.code == Postgres.Problem.changed && e?.index == nil, "\(String(describing: e))"); #expect(LivePostgres.psql(name, "select name from users where id = 3") == "Dev Okafor")
+        // Two texts that look the same and aren't.
+        _ = LivePostgres.psql(name, "update users set name = 'Zoe' || chr(776) where id = 2"); #expect(await edit(p, rename(2, from: "Zoë", to: "A"))?.clashes.count == 1); #expect(await edit(p, rename(2, from: "Zoe\u{308}", to: "A")) == nil); p.close()
+    }
+    /// The server would stop reading there, and do something else than what stands in the line.
+    @Test func nothingIsCutOffOnItsWay() async throws {
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name), bad = "delete from plain\u{0} where a = 1"; func left() -> String { LivePostgres.psql(name, "select count(*) from plain") }
+        for e in [await problem { () async throws(Postgres.Problem) in _ = try await p.run(bad) }, await problem { () async throws(Postgres.Problem) in _ = try await p.read(bad) }, await problem { () async throws(Postgres.Problem) in _ = try await p.change(bad) }, await problem { () async throws(Postgres.Problem) in _ = try await p.look(bad, seconds: 5) }, await problem { () async throws(Postgres.Problem) in _ = try await p.copy(bad) { _ in } }, await edit(p, .init(sql: bad)), await edit(p, .init(sql: "delete from plain where a = 1", check: "select from plain\u{0} where a = 1"))] {
+            #expect(e?.text.contains("There’s an invisible character in this") == true && e?.isLost == false && e?.wasStopped == false && p.transaction == .none && left() == "30", "\(String(describing: e))")
+        }
+        _ = try await p.run("begin"); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.change(bad) } != nil); #expect(await edit(p, .init(sql: bad)) != nil); #expect(p.transaction == .open); _ = try await p.run("commit"); #expect(left() == "30"); p.close()
+    }
+    /// Rows that name each other can only go together. When that isn't the reason, it is still said which one can't go.
+    @Test func saysWhichRowCantGo() async throws {
+        let name = LivePostgres.shopOfItsOwn(); _ = LivePostgres.psql(name, "create table head (id int primary key, next int); insert into head values (1, 2), (2, 3), (3, 1), (4, null); alter table head add foreign key (next) references head; create table tail (id int primary key, head int references head); insert into tail values (1, 2)"); let p = try await connect(name), head = UInt32(LivePostgres.psql(name, "select 'head'::regclass::oid"))!
+        func gone(_ id: Int) -> Postgres.Edit { .init(sql: "delete from head where id = \(id)", check: "select id from head where id = \(id)", hold: "for update", expected: ["\(id)"], table: head, isDeletion: true) }; func left() -> String { LivePostgres.psql(name, "select count(*) from head") }
+        var e = await edit(p, gone(4), gone(2)); #expect(e?.code == "23503" && e?.index == 1 && e?.text.contains("violates foreign key") == true && left() == "4", "\(String(describing: e))")
+        e = await edit(p, gone(1), gone(2), gone(3)); #expect(e?.code == "23503" && e?.index == nil && e?.detail?.contains("(2) is still referenced from table \"tail\"") == true && left() == "4", "the circle isn't what is in the way: \(String(describing: e))"); _ = LivePostgres.psql(name, "delete from tail"); #expect(await edit(p, gone(1), gone(2), gone(3)) == nil); #expect(left() == "1"); p.close()
+    }
+    /// It isn't deleted, it only has another key by then.
+    @Test func saysWhyARowIsntWhereItWas() async throws {
+        let name = LivePostgres.shopOfItsOwn(); _ = LivePostgres.psql(name, "create table head (id int primary key); create table part (head int references head on update cascade on delete cascade, n int, word text, primary key (head, n)); insert into head values (1); insert into part values (1, 1, 'a')"); let p = try await connect(name), part = "part where head = 1 and n = 1", word = Postgres.Edit(sql: "update part set word = 'b' where head = 1 and n = 1", check: "select word from \(part)", hold: "for no key update", expected: ["a"], look: "select from \(part)")
+        var e = await edit(p, .init(sql: "update head set id = 9 where id = 1", check: "select id from head where id = 1", hold: "for no key update", expected: ["1"], isNamedElse: true), word); #expect(e?.code == Postgres.Problem.taken && e?.index == 1 && e?.text == "Another one of these changes gives this row another key, so they can’t be saved together.", "\(String(describing: e))")
+        e = await edit(p, .init(sql: "delete from head where id = 1", check: "select id from head where id = 1", hold: "for update", expected: ["1"], isDeletion: true), word); #expect(e?.code == Postgres.Problem.taken && e?.text == "This row is deleted along with another one, so it can’t be changed.", "\(String(describing: e))"); #expect(LivePostgres.psql(name, "select head, word from part") == "1|a"); p.close()
+    }
+    /// A trigger can go on changing a row after it has been changed.
+    @Test func asksForTheRowOnceMoreAtTheEnd() async throws {
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); _ = LivePostgres.psql(name, "create function loud() returns trigger language plpgsql as $$ begin if new.name <> upper(new.name) then update users set name = upper(new.name) where id = new.id; end if; return null; end $$; create constraint trigger loud after update on users deferrable initially deferred for each row execute function loud()")
+        let a = try await p.edit([rename(2, from: "Chitra Iyer", to: "zoe"), .init(sql: "delete from plain where a = 1", table: UInt32(LivePostgres.psql(name, "select 'plain'::regclass::oid"))!, isDeletion: true)]) { i, a in i == 0 ? "select name, id from users where id = \(a.rows[0][1]!)" : nil }; #expect(a[0].rows == [["ZOE", "2"]] && a[0].first == ["name": "ZOE", "id": "2"] && a[0].command == "UPDATE 1", "\(a)")
+        #expect(try await p.edit([rename(2, from: "ZOE", to: "max")])[0].rows == [["max", "2"]], "nobody has asked"); #expect(LivePostgres.psql(name, "select name from users where id = 2") == "MAX"); p.close()
     }
     /// Shops with desks, and notes that only lose their desk. A tree, a table in parts, and one with a child of the old kind.
     private static let linked = #"""
@@ -101,14 +134,14 @@ import os
     @Test func saysWhatGoesAlongWithADeletion() async throws {
         let name = LivePostgres.shopOfItsOwn(); _ = LivePostgres.psql(name, Self.linked); let p = try await connect(name); func rows(_ t: String) -> String { LivePostgres.psql(name, "select count(*) from \(t)") }
         func gone(_ t: String, _ id: Int) -> Postgres.Edit { .init(sql: "delete from \(t) where id = \(id)", check: "select from \(t) where id = \(id) for update", table: UInt32(LivePostgres.psql(name, "select '\(t)'::regclass::oid"))!, isDeletion: true) }
-        func along(_ all: Postgres.Edit..., known: [Postgres.Along]? = []) async -> [Postgres.Along]? { do { return try await p.edit(all, along: known).last?.along } catch { #expect(error.code == Postgres.Problem.more && p.transaction == .none, "\(error)"); return error.along } }
+        func along(_ all: Postgres.Edit..., known: [Postgres.Along] = []) async -> [Postgres.Along]? { do { return try await p.edit(all, along: known).last?.along } catch { #expect(error.code == Postgres.Problem.more && p.transaction == .none, "\(error)"); return error.along } }
         // Desks go with their shop, over two steps, and the notes lose their desk.
         let first = await along(gone("shops", 1)); #expect(first == [.init(table: "desks", gone: 2), .init(table: "notes", changed: 3)] && rows("shops") == "3" && rows("desks") == "3", "\(String(describing: first))")
         #expect(await along(gone("shops", 1), gone("shops", 2)) == [.init(table: "desks", gone: 3), .init(table: "notes", changed: 4)]); _ = LivePostgres.psql(name, "insert into desks values (13, 1)")
-        #expect(await along(gone("shops", 1), known: first) == [.init(table: "desks", gone: 3), .init(table: "notes", changed: 3)], "it has become more since"); #expect(rows("shops") == "3"); _ = LivePostgres.psql(name, "delete from desks where id in (12, 13)")
-        #expect(await along(gone("shops", 1), known: first) == [.init(table: "desks", gone: 1), .init(table: "notes", changed: 2)] && rows("shops") == "2" && rows("desks") == "1", "less than that is fine, and what is said then is what has happened")
+        #expect(await along(gone("shops", 1), known: first!) == [.init(table: "desks", gone: 3), .init(table: "notes", changed: 3)], "it has become more since"); #expect(rows("shops") == "3"); _ = LivePostgres.psql(name, "delete from desks where id in (12, 13)")
+        #expect(await along(gone("shops", 1), known: first!) == [.init(table: "desks", gone: 1), .init(table: "notes", changed: 2)] && rows("shops") == "2" && rows("desks") == "1", "less than that is fine, and what is said then is what has happened")
         // Nothing else, so there is nothing to say.
-        #expect(await along(gone("shops", 3)) == [] && rows("shops") == "1"); #expect(await along(gone("shops", 2), known: nil) == [] && rows("desks") == "0", "nobody wanted to know")
+        #expect(await along(gone("shops", 3)) == [] && rows("shops") == "1"); #expect(await along(gone("shops", 2), known: [.init(table: "desks", gone: 1), .init(table: "notes", changed: 1)])?.count == 2 && rows("desks") == "0")
         // Rows of the same table. Whoever has chosen them knows.
         #expect(await along(gone("tree", 1)) == [.init(table: "tree", gone: 3)]); #expect(await along(gone("tree", 1), gone("tree", 2)) == [.init(table: "tree", gone: 2)] && rows("tree") == "5"); #expect(await along(gone("tree", 1), gone("tree", 2), gone("tree", 3), gone("tree", 4)) == [] && rows("tree") == "1")
         // The row itself isn't one of them, wherever it is kept.
@@ -126,16 +159,22 @@ import os
     @Test func doesNotWaitForeverForARow() async throws {
         let name = LivePostgres.shopOfItsOwn(), p = try await connect(name), other = try await connect(name); _ = try await other.run("begin"); _ = try await other.run("update users set name = 'Mine' where id = 2"); let start = Date()
         let e = await edit(p, rename(2, from: "Chitra Iyer", to: "A"), patience: 0.4); #expect(e?.text.contains("Someone else is changing this row") == true && e?.isLost == false && p.transaction == .none && Date().timeIntervalSince(start) < 3, "\(String(describing: e))")
-        _ = try await other.run("commit"); #expect(await edit(p, rename(2, from: "Chitra Iyer", to: "A"), patience: 0.4)?.found == ["Mine"]); p.close(); other.close()
+        _ = try await other.run("commit"); #expect(await edit(p, rename(2, from: "Chitra Iyer", to: "A"), patience: 0.4)?.clashes.first?.found == ["Mine"]); p.close(); other.close()
     }
     @Test func knowsWhenNobodyKnows() async throws {
         let name = LivePostgres.shopOfItsOwn(); func cut(after: Double) -> Task<String, Never> { Task.detached { try? await Task.sleep(for: .seconds(after)); return LivePostgres.psql("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = '\(name)' and application_name <> 'other'") } }
         // Before the end, nothing can have been kept.
         var p = try await connect(name); let other = try await connect(name); _ = try await other.run("set application_name = 'other'"); _ = try await other.run("begin"); _ = try await other.run("update users set name = 'Mine' where id = 2")
         var cutting = cut(after: 0.3), e = await edit(p, rename(2, from: "Chitra Iyer", to: "A")); _ = await cutting.value; #expect(e?.isLost == true && e?.isUnknown == false, "\(String(describing: e))"); _ = try await other.run("rollback")
-        // While it is being kept, it can have worked.
+        // Slow rules have their turn before that, too.
         _ = LivePostgres.psql(name, "create function slow() returns trigger language plpgsql as $$ begin perform pg_sleep(1.5); return null; end $$; create constraint trigger slow after update on users deferrable initially deferred for each row execute function slow()")
-        p = try await connect(name); cutting = cut(after: 0.5); e = await edit(p, rename(2, from: "Chitra Iyer", to: "A")); _ = await cutting.value; #expect(e?.isLost == true && e?.isUnknown == true, "\(String(describing: e))"); p.close(); other.close()
+        p = try await connect(name); cutting = cut(after: 0.5); e = await edit(p, rename(2, from: "Chitra Iyer", to: "A")); _ = await cutting.value; #expect(e?.isLost == true && e?.isUnknown == false && LivePostgres.psql(name, "select name from users where id = 2") == "Chitra Iyer", "\(String(describing: e))"); other.close()
+        // Only while it is being kept, it can have worked or not.
+        _ = LivePostgres.psql(name, "drop trigger slow on users"); let bad = await BadNetwork(); defer { Task { @MainActor in bad.end() } }; while !FileManager.default.fileExists(atPath: bad.folder + "/.s.PGSQL.5432") { try await Task.sleep(for: .milliseconds(20)) }
+        for (mode, then) in [("before", "Chitra Iyer"), ("after", "A")] {
+            p = try await connect(name, ["host": bad.folder]); await bad.rule("\"is\": \"commit\", \"mode\": \"\(mode)\""); e = await edit(p, rename(2, from: "Chitra Iyer", to: "A"))
+            #expect(e?.isLost == true && e?.isUnknown == true && LivePostgres.psql(name, "select name from users where id = 2") == then, "\(mode): \(String(describing: e))"); p.close()
+        }
     }
     @Test func aBrokenTransactionIsLeftAlone() async throws {
         let p = try await connect(); _ = try await p.run("begin"); _ = try await p.run("savepoint mine"); _ = await problem(p, "select x"); #expect(p.transaction == .failed)
@@ -209,6 +248,9 @@ import os
         #expect(Set(f.references.map { c[$0.table]!.sql + "." + $0.target[0] }) == ["orders.user_id", "audit.log.who"] && f.indexes.map(\.columns) == [["id"], ["email"]], "\(f.references) \(f.indexes)")
         let items = try TableFacts(json: #require(try await p.look(TableFacts.query(c.find(schema: nil, name: "order_items")!.id), seconds: 10).rows[0][0]), enums: c.enums)
         #expect(items.primaryKey == ["order_id", "product_id"] && items.link(of: "order_id").flatMap { c[$0.table]?.name } == "orders" && items.checks == ["CHECK ((amount > 0))"])
+        // Only those that someone has made, and that are switched on. One on a part of a table counts for all of it.
+        let own = LivePostgres.shopOfItsOwn(); _ = LivePostgres.psql(own, "create function nothing() returns trigger language plpgsql as $$ begin return null; end $$; create trigger t after update on users for each row execute function nothing(); create trigger t after update on plain for each row execute function nothing(); alter table plain disable trigger t; create rule r as on delete to empty do also select 1; create table days (d int primary key) partition by range (d); create table days_1 partition of days for values from (1) to (9); create trigger t after insert on days_1 for each row execute function nothing()")
+        let q = try await connect(own), all = try Catalog(json: #require(try await q.look(Catalog.query, seconds: 10).rows[0][0])); for (t, has) in ["users": true, "plain": false, "empty": true, "days": true, "orders": false, "order_items": false] { #expect(try TableFacts(json: #require(try await q.look(TableFacts.query(all.find(schema: nil, name: t)!.id), seconds: 10).rows[0][0]), enums: []).hasTriggers == has, "\(t)") }; q.close()
         let names = try #require(try await p.look(Catalog.columnsQuery, seconds: 10).rows[0][0]); #expect(names.contains("\"last_seen\"")); p.close()
     }
     @Test func everyLookWorksOnTheServer() async throws {

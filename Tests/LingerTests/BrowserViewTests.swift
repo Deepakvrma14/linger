@@ -47,8 +47,8 @@ extension Windows {
     @Test func whatIsBeingWrittenInACellCountsWhenLeaving() async {
         defer { r.end() }; await start(); let d = r.model.databases, app = AppDelegate(); app.use(r.model, r.main); var asked: [String] = []; r.model.ask = { title, text, _, _, then in asked.append(title + " " + text); then(false) }
         #expect(app.lostByQuitting() == nil); b.page.cursor = GridPlace(row: 1, column: column("name")); grid.edit(); #expect(grid.editor?.hasKeyboard == true); await press("x")
-        #expect(app.lostByQuitting() == "1 change on “dev” isn’t saved."); #expect(b.unsaved == 1 && grid.editor == nil)
-        b.takeBack(); grid.edit(); await press("y"); d.disconnect("dev"); #expect(asked.count == 1 && asked.last?.contains("1 change on “dev” isn’t saved.") == true && d.shown != nil, "\(asked)")
+        #expect(app.lostByQuitting() == "1 change on “dev” isn’t saved and will be lost."); #expect(b.unsaved == 1 && grid.editor == nil)
+        b.takeBack(); grid.edit(); await press("y"); d.disconnect("dev"); #expect(asked.count == 1 && asked.last?.contains("1 change on “dev” isn’t saved and will be lost.") == true && d.shown != nil, "\(asked)")
     }
     private var view: NSPoint { grid.scroll.contentView.bounds.origin }
     private func scroll(to p: NSPoint) { grid.scroll.contentView.scroll(to: p); grid.scroll.reflectScrolledClipView(grid.scroll.contentView) }
@@ -68,9 +68,9 @@ extension Windows {
     }
     @Test func whatYouWroteIsNeverLost() async {
         defer { r.end() }; await start(); let written = "select id, name\nfrom users\nwhere plan = 'pro'"
-        r.window.makeFirstResponder(v.field.text); b.sql = written; b.takeBack(); #expect(b.sql == b.page.sql); b.earlier(); #expect(b.sql == written, "Esc, \(b.sql)"); b.run(); await settle(); #expect(b.page.look == nil && b.page.columns.count == 2 || b.page.look != nil)
+        r.window.makeFirstResponder(v.field.text); b.sql = written; b.takeBackLast(); #expect(b.sql == b.page.sql); b.earlier(); #expect(b.sql == written, "Esc, \(b.sql)"); b.run(); await settle(); #expect(b.page.look == nil && b.page.columns.count == 2 || b.page.look != nil)
         b.sql = "select 42 as answer"; b.run(); await settle(); b.sql = written + " and age > 30"; b.reload(); await settle(); #expect(b.sql == "select 42 as answer"); b.earlier(); #expect(b.sql == written + " and age > 30", "⌘R, \(b.sql)")
-        b.takeBack(); let count = b.database.map { _ in r.model.databases.memory("dev").history.count } ?? 0; b.go(to: b.catalog!.find(schema: nil, name: "users")!); await settle(); b.change(row: 0, column: 2, to: "7"); #expect(b.showsChanges && !b.isDraft); b.takeBack(); #expect(r.model.databases.memory("dev").history.count == count, "only what was written by hand")
+        b.takeBackLast(); #expect(b.sql == b.page.sql); let count = b.database.map { _ in r.model.databases.memory("dev").history.count } ?? 0; b.go(to: b.catalog!.find(schema: nil, name: "users")!); await settle(); b.change(row: 0, column: 2, to: "7"); #expect(b.showsChanges && !b.isDraft); b.takeBack(); #expect(r.model.databases.memory("dev").history.count == count, "only what was written by hand")
     }
     private func atTheSide() -> String { r.window.contentView!.layoutSubtreeIfNeeded(); return r.words(in: r.main.sidebarView).joined(separator: " ") }
     @Test func choosesOneOfManyDatabases() async {
@@ -136,7 +136,7 @@ extension Windows {
         await press("x"); arrow(up); #expect(b.isRecalled && b.sql == "select * from users where status = 'failed'", "\(b.sql)"); arrow(down); #expect(b.sql == b.page.sql + "x"); arrow(up); r.key("\u{1b}", 53); await r.pause(0.05); #expect(b.sql == b.page.sql && r.window.firstResponder === grid.rows)
     }
     @Test func growsWithWhatIsWritten() async {
-        defer { r.end() }; await start(); let one = v.field.height; b.sql = "select 1\nfrom users\nwhere id = 1"; await r.pause(0.1); v.layoutSubtreeIfNeeded(); #expect(v.field.height > one + 25 && v.field.frame.height == v.field.height); b.sql = (0..<60).map { "-- \($0)" }.joined(separator: "\n"); await r.pause(0.1); v.layoutSubtreeIfNeeded(); #expect(v.field.height < 230 && grid.frame.height > 200, "never all of the window"); b.takeBack(); await r.pause(0.1); #expect(v.field.height == one)
+        defer { r.end() }; await start(); let one = v.field.height; b.sql = "select 1\nfrom users\nwhere id = 1"; await r.pause(0.1); v.layoutSubtreeIfNeeded(); #expect(v.field.height > one + 25 && v.field.frame.height == v.field.height); b.sql = (0..<60).map { "-- \($0)" }.joined(separator: "\n"); await r.pause(0.1); v.layoutSubtreeIfNeeded(); #expect(v.field.height < 230 && grid.frame.height > 200, "never all of the window"); b.takeBackLast(); await r.pause(0.1); #expect(v.field.height == one)
     }
     @Test func everythingCanBeRead() async {
         defer { r.end() }; await start(); let words = r.words(in: grid).joined(separator: " "); #expect(words.contains("ben.meyer1@example.com") && words.contains("active") && words.contains("null") && words.contains("status"), "\(words)")

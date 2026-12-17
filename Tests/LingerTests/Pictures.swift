@@ -59,6 +59,14 @@ extension Windows {
         b.deleteRows(2...4); r.window.makeFirstResponder(r.main.browserView.grid.rows); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.5); take(r, "\(wish)-s-along"); r.window.setContentSize(NSSize(width: 740, height: 480)); await r.pause(0.5); take(r, "\(wish)-t-along-narrow")
         r.window.setContentSize(NSSize(width: 1180, height: 740)); await r.pause(0.8); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.5); take(r, "\(wish)-u-along-done")
     }
+    /// What others have made of several of these rows, said at once, and a line that says something else than what waits.
+    @Test func conflicts() async {
+        let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
+        let r = Rig { $0.theme = wish }; defer { r.end() }; let name = LivePostgres.shopOfItsOwn(); r.home.write("config/databases.conf", "[dev]\nhost = \(LivePostgres.folder)\nuser = me\ndatabase = \(name)\n"); r.model.databases.refresh(); let b = r.model.databases.browse("dev"); _ = await r.wait { b.phase == .open }; b.go(to: b.catalog!.find(schema: nil, name: "users")!); _ = await r.wait { !b.isBusy }
+        func change(_ row: Int, _ name: String, _ to: String?) { b.change(row: row, column: b.page.columns.firstIndex { $0.name == name }!, to: to) }; func sizes(_ what: String) async { for (n, w, h) in [("", 1180.0, 740.0), ("-narrow", 740.0, 480.0), ("-least", 560.0, 400.0)] { r.window.setContentSize(NSSize(width: w, height: h)); await r.pause(0.5); take(r, "\(wish)-\(what)\(n)") }; r.window.setContentSize(NSSize(width: 1180, height: 740)); await r.pause(0.3) }
+        for i in 1...7 { change(i, "name", "Zoë \(i)") }; change(2, "email", "zoe@example.com"); r.window.makeFirstResponder(r.main.browserView.grid.rows); _ = LivePostgres.psql(name, "update users set name = name || ' from the Support Team', email = 'new.' || email"); b.save(); _ = await r.wait { !b.isBusy }; await sizes("z1-conflicts")
+        b.takeBack(); change(1, "name", "Ida"); b.sql = "delete from users where id = 5"; b.save(); await sizes("z2-line"); b.takeBack(); b.deleteRows(1...1); _ = LivePostgres.psql(name, "update users set name = 'Ida Larsen'"); b.save(); _ = await r.wait { !b.isBusy }; await sizes("z3-one")
+    }
     @Test func server() async {
         let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
         for n in ["app_db_0", "audit_log", "auth_service"] + (101...116).map({ "client_\($0)" }) { LivePostgres.run("createdb", ["-h", LivePostgres.folder, "-U", "me", "-T", "pattern", n], LivePostgres.folder) }

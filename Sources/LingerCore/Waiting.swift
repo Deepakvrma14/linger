@@ -8,6 +8,11 @@ public struct Waiting: Equatable, Sendable {
         public let table: Relation, facts: TableFacts, row: [String: String?]
         public init(table: Relation, facts: TableFacts, row: [String: String?]) { self.table = table; self.facts = facts; self.row = row }
         var id: RowChange.ID? { RowChange(table, facts, row: row)?.id }
+        /// The same row once these have been saved. `stored`: those rows as they are now. Only what was written there is certainly nobody else's work.
+        public func after(_ done: [RowChange], _ stored: [[String: String?]]) -> Row {
+            guard let id, let i = done.firstIndex(where: { $0.id == id }), done[i].kind == .values else { return self }
+            return Row(table: table, facts: facts, row: row.merging(stored[i].filter { n, _ in done[i][n] != nil }) { $1 })
+        }
     }
     public typealias Cell = (row: Row, column: String)
 
@@ -51,19 +56,19 @@ public struct Waiting: Equatable, Sendable {
     private var places: [RowChange.ID: Int] { Dictionary(made.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a }) }
     private mutating func add(_ parts: [Part]) { if !parts.isEmpty { last += 1; steps.append(Step(number: last, parts: parts)) } }
 
-    /// Whoever names a row has to let go of it before that can go, and what can be there only once has to be free before someone else gets it.
+    /// Whoever names a row comes before that goes, and what can be there only once has to be free before someone else gets it.
     private static func inOrder(_ made: [RowChange]) -> [RowChange] {
         guard made.count > 1 else { return made }
-        struct Place: Hashable { var table: UInt32, columns: [String], values: [String] }
+        struct Place: Hashable { var table: UInt32, columns: [String], values: [Exact] }
         func place(_ table: UInt32, _ columns: [String], _ value: [String: String?], at names: [String]) -> Place? {
-            let values = names.compactMap { value[$0] ?? nil }; return values.count == names.count ? Place(table: table, columns: columns, values: values) : nil
+            let values = names.compactMap { value[$0] ?? nil }; return values.count == names.count ? Place(table: table, columns: columns, values: values.map { Exact($0) }) : nil
         }
         func unique(_ c: RowChange) -> [[String]] { c.facts.indexes.filter { $0.isUnique && !$0.columns.isEmpty }.map(\.columns) }
-        // Which rows are named, and which values are taken, by those that won't do that any more.
+        // Which rows are named by others here: what is changed in those has to be done before they go along. And which values are taken by those that let go of them.
         var naming: [Place: [Int]] = [:], having: [Place: [Int]] = [:], named: [UInt32: Set<[String]>] = [:]
         for (i, c) in made.enumerated() where c.kind != .new {
             func leaves(_ columns: [String]) -> Bool { c.kind == .gone || columns.contains { c[$0] != nil } }
-            for l in c.facts.links where leaves(l.columns) { if let p = place(l.table, l.target, c.row, at: l.columns) { naming[p, default: []].append(i); named[l.table, default: []].insert(l.target) } }
+            for l in c.facts.links { if let p = place(l.table, l.target, c.row, at: l.columns) { naming[p, default: []].append(i); named[l.table, default: []].insert(l.target) } }
             for u in unique(c) where leaves(u) { if let p = place(c.table.id, u, c.row, at: u) { having[p, default: []].append(i) } }
         }
         guard !naming.isEmpty || !having.isEmpty else { return made }
@@ -160,7 +165,7 @@ public struct Waiting: Equatable, Sendable {
         let places = places
         return wish.compactMap { w in
             guard let i = places[w.id], made[i].kind == w.kind else { return nil }
-            var c = made[i]; for v in c.values where w[v.column] != .some(v.value) { c.leave(v.column) }
+            var c = made[i]; for v in c.values where !(w[v.column].map { same($0, v.value) } ?? false) { c.leave(v.column) }
             return c.isEmpty ? nil : c
         }
     }
@@ -174,6 +179,7 @@ public struct Waiting: Equatable, Sendable {
     /// These have been saved. `stored`: the rows as they are now. `until`: the last step that was in it, 0 when it was something else. What was done since goes on waiting.
     public mutating func saved(_ done: [RowChange], _ stored: [[String: String?]], until: Int) {
         let saved = Dictionary(zip(done, stored).map { ($0.id, (change: $0, row: $1)) }, uniquingKeysWith: { $1 }); var seen: Set<RowChange.ID> = []
+        made = Self.left(of: made, after: done, stored)
         for i in steps.indices.reversed() {
             let isLater = steps[i].number > until
             steps[i].parts = steps[i].parts.compactMap { p in
@@ -184,32 +190,36 @@ public struct Waiting: Equatable, Sendable {
             }
         }
         steps.removeAll(where: \.parts.isEmpty)
-        made = made.compactMap { c in if let s = saved[c.id] { c.after(s.change, s.row) } else { c } }
+    }
+    /// What is left of a wish once these have been saved. It is about the rows as they are then.
+    public static func left(of wish: [RowChange], after done: [RowChange], _ stored: [[String: String?]]) -> [RowChange] {
+        let saved = Dictionary(zip(done, stored).map { ($0.id, (change: $0, row: $1)) }, uniquingKeysWith: { $1 })
+        return wish.compactMap { w in if let s = saved[w.id] { w.after(s.change, s.row) } else { w } }
     }
 
-    /// Someone else has made this of a row meanwhile. From now on, the changes are about the row as it is, and one step back leaves it like that.
-    public mutating func meet(_ c: RowChange, _ theirs: [String: String?]) {
-        let id = c.id
-        guard let i = made.firstIndex(where: { $0.id == id }), made[i].kind == c.kind else { return }
-        guard c.kind == .values else { made[i].row.merge(theirs) { $1 }; made[i].isSure = true; ask(about: [made[i]]); return }
-        for s in steps.indices { steps[s].parts = steps[s].parts.compactMap { p in p.id == id ? Part(p.old?.leaving(theirs), p.new?.leaving(theirs), at: p.at) : p } }
-        steps.removeAll(where: \.parts.isEmpty)
-        var new = made[i]; let rest = new.leaving(theirs)
-        for (n, v) in theirs { let mine = new[n]; new.row[n] = v; if let mine { new.set(n, to: mine) } }
-        if new.isEmpty { made.remove(at: i) } else { made[i] = new }
-        add([Part(rest, new.isEmpty ? nil : new, at: i)].compactMap(\.self))
+    // MARK: What someone else has done
+
+    /// What someone else has made of a row that waits here.
+    public struct News: Equatable, Sendable { public let change: RowChange, now: [String: String?]; public init(_ change: RowChange, now: [String: String?]) { self.change = change; self.now = now } }
+
+    /// Someone has heard of it, and wants all of it the same. From now on, the changes are about the rows as they are.
+    public mutating func insist(_ news: [News]) { for n in news { follow(n.change.id) { $0.on(n.now) } } }
+    /// Someone has heard of it, and leaves it like that. A row that was going to be deleted stays. That is an answer and no step of its own, so going back doesn't bring it up again.
+    public mutating func yield(_ news: [News]) {
+        spare(news.map(\.change)); for n in news where n.change.kind == .values { follow(n.change.id) { $0.leaving(n.now) } }
     }
-    /// Someone is asked whether these rows should really go. One step back keeps all of them.
-    public mutating func ask(about rows: [RowChange]) {
-        let ids = Set(rows.map(\.id)), now = Dictionary(made.filter { $0.kind == .gone && ids.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        var parts: [Part] = [], seen: Set<RowChange.ID> = []
-        for i in steps.indices.reversed() {
-            steps[i].parts.removeAll { p in
-                guard p.new?.kind == .gone, let c = now[p.id], seen.insert(p.id).inserted else { return false }
-                if let moved = Part(p.old, c, at: p.at) { parts.append(moved) }; return true
-            }
-        }
-        steps.removeAll(where: \.parts.isEmpty); add(parts.sorted { $0.at < $1.at })
+    /// These rows aren't deleted after all, and what had been changed in them waits again.
+    public mutating func spare(_ rows: [RowChange]) {
+        // Such a row can have been chosen and kept before. Only the last time counts, and only while it is still to go.
+        let ids = Set(rows.map(\.id)).intersection(made.filter { $0.kind == .gone }.map(\.id)); var before: [RowChange.ID: RowChange?] = [:]
+        guard !ids.isEmpty else { return }
+        for i in steps.indices.reversed() { steps[i].parts.removeAll { p in guard p.new?.kind == .gone, ids.contains(p.id), before[p.id] == nil else { return false }; before.updateValue(p.old, forKey: p.id); return true } }
+        steps.removeAll(where: \.parts.isEmpty); made = made.compactMap { c in c.kind == .gone && ids.contains(c.id) ? before[c.id] ?? nil : c }
+    }
+    /// The same in what waits and in every step that led there.
+    private mutating func follow(_ id: RowChange.ID, _ body: (RowChange) -> RowChange?) {
+        for s in steps.indices { steps[s].parts = steps[s].parts.compactMap { p in p.id == id ? Part(p.old.flatMap(body), p.new.flatMap(body), at: p.at) : p } }
+        steps.removeAll(where: \.parts.isEmpty); made = made.compactMap { $0.id == id ? body($0) : $0 }
     }
     /// There is nothing left to do about these.
     public mutating func drop(_ rows: [RowChange]) {
@@ -217,11 +227,42 @@ public struct Waiting: Equatable, Sendable {
         made.removeAll { ids.contains($0.id) }; for i in steps.indices { steps[i].parts.removeAll { ids.contains($0.id) } }; steps.removeAll(where: \.parts.isEmpty)
     }
 
-    /// Those that someone has written differently and run like that: the same row of the same table, or a new one for it.
-    public func replaced(by statements: [String]) -> [RowChange] {
-        var found = all.filter { c in c.kind != .new && statements.contains(where: c.isReplaced) }, new = all.filter { $0.kind == .new }, left: [String] = []
-        for s in statements { if let i = new.firstIndex(where: { $0.sql == s }) { found.append(new.remove(at: i)) } else { left.append(s) } }
-        for s in left { if let i = new.firstIndex(where: { $0.isReplaced(by: s) }) { found.append(new.remove(at: i)) } }
-        return found
+    // MARK: Written differently
+
+    /// What a text says about what waits here.
+    public struct Reading: Sendable {
+        /// Something that has to be run as it is. `instead`: what waits here in its place.
+        public struct Typed: Sendable { public let statement: SQLStatement, instead: RowChange?; public init(_ statement: SQLStatement, instead: RowChange? = nil) { self.statement = statement; self.instead = instead } }
+        public var changes: [RowChange] = [], typed: [Typed] = []
+        public var isEmpty: Bool { changes.isEmpty && typed.isEmpty }
+    }
+    /// Finds what waits here in a text that someone has changed. What can't be found, or not be read as a simple change, is something of their own.
+    public func read(_ statements: [SQLStatement]) -> Reading {
+        var r = Reading(), isLeft = [Bool](repeating: true, count: all.count), written: [Exact: [Int]] = [:], rows: [RowChange.ID: Int] = [:], tables: [UInt32: (Relation, TableFacts)] = [:]
+        for (i, c) in all.enumerated().reversed() { written[Exact(c.sql), default: []].append(i); rows[c.id] = i; tables[c.table.id] = (c.table, c.facts) }
+        // What is exactly as it was comes first, so that none of it is taken for something else.
+        let same = statements.map { s -> Int? in guard let i = written[Exact(s.text)]?.popLast() else { return nil }; isLeft[i] = false; return i }
+        for (s, i) in zip(statements, same) {
+            if let i { r.changes.append(all[i]); continue }
+            // Of several new rows, it is the one that has most of it.
+            guard let w = WrittenChange(s), let i = w.verb == .insert ? all.indices.filter({ isLeft[$0] && all[$0].kind == .new && w.isAbout(all[$0].table) }).map({ (at: $0, alike: all[$0].likeness(to: w)) }).max(by: { $0.alike < $1.alike })?.at : tables.values.lazy.compactMap({ t in w.row(of: t.0, t.1).flatMap { rows[$0] } }).first(where: { isLeft[$0] }) else { r.typed.append(.init(s)); continue }
+            isLeft[i] = false; if let new = all[i].rewritten(w) { r.changes.append(new) } else { r.typed.append(.init(s, instead: all[i].replaced(by: w))) }
+        }
+        return r
+    }
+    /// What has been read like that, as one step. Whatever isn't in it goes on waiting as it was.
+    public mutating func take(_ changes: [RowChange]) {
+        let places = places
+        make { all in
+            for c in changes {
+                guard let i = places[c.id] else { continue }
+                guard c.kind == .values else { if !all[i].isLike(c) { all[i] = c }; continue }
+                for v in c.values { all[i].set(v.column, to: v.value) }
+            }
+        }
+    }
+    /// These have been done in another way, so they don't wait any more.
+    public mutating func forget(_ parts: [RowChange]) {
+        for p in parts { if p.kind == .values { follow(p.id) { $0.kind == .values ? $0.only { p[$0] == nil } : $0 } } else { drop([p]) } }
     }
 }

@@ -103,7 +103,6 @@ private func read(_ text: String) -> Look? { SQLText(text).statements.first.flat
         let row: [String: String?] = ["id": "7", "email": "a", "status": nil], gone = RowChange(users, facts, row: row, kind: .gone), new = RowChange(users, facts, row: ["email": "a", "status": nil], kind: .new)
         #expect(gone?.sql == "delete from users where id = 7" && gone?.isEmpty == false && new?.sql == "insert into users (email, status) values ('a', null)" && new?.isEmpty == false && new?.fits(row) == false && new?.check == nil && new?.look == nil)
         #expect(gone?.check == "select id, email, status from public.users where id = 7" && gone?.hold == "for update" && gone?.told == ["id", "email", "status"] && gone?.expected == ["7", "a", nil], "whoever deletes a row has seen all of it")
-        var sure = gone; sure?.isSure = true; #expect(sure?.check == "select from public.users where id = 7" && sure?.told == [] && sure?.expected == [] && sure?.sql == gone?.sql)
         #expect(new == new && new != RowChange(users, facts, row: ["email": "a", "status": nil], kind: .new), "two that are the same in everything are still two")
     }
     @Test func isSentWithItsSchema() {
@@ -118,12 +117,29 @@ private func read(_ text: String) -> Look? { SQLText(text).statements.first.flat
         var key = RowChange(users, facts, row: ["id": "7", "email": "a"])!; key.set("id", to: "8"); #expect(key.sql == "update users set id = 8 where id = 7" && key.reverse(stored: ["id": "8", "email": "a"])?.sql == "update users set id = 7 where id = 8")
         #expect(c.reverse(stored: ["id": "7", "email": "a", "status": nil]) == nil, "nothing has come of it"); #expect(RowChange(users, facts, row: ["email": "a"], kind: .new)?.reverse(stored: ["id": "9", "email": "a"])?.sql == "delete from users where id = 9" && RowChange(users, facts, row: ["id": "7"], kind: .gone)?.reverse(stored: ["id": "7"]) == nil)
     }
+    /// Once everything is done, the row is looked at again. By then it can have another key, and a new one has hardly had any before.
+    @Test func looksAtTheRowOnceMoreAtTheEnd() {
+        var c = RowChange(users, facts, row: ["id": "7", "email": "a", "status": nil])!; c.set("email", to: "b"); #expect(c.final(["id": "7", "email": "B", "status": nil]) == "select id, email, status from public.users where id = 7" && c.final([:]) == c.final(["id": "7"]))
+        c.set("id", to: "8"); #expect(c.final(["id": "8", "email": "B"]) == "select id, email, status from public.users where id = 8")
+        let new = RowChange(users, facts, row: ["email": "a"], kind: .new)!; #expect(new.final(["id": "9", "email": "a"])?.hasPrefix("select id, email, status, age, created_at, \"isActive\"") == true && new.final(["id": "9"])?.hasSuffix(" from public.users where id = 9") == true && new.final(["email": "a"]) == nil, "nobody knows which one it is")
+        #expect(RowChange(users, facts, row: ["id": "7"], kind: .gone)?.final(["id": "7"]) == nil)
+    }
+    /// Other rows can only follow when it is a value by which they name this one.
+    @Test func knowsWhatOthersNameItBy() {
+        var f = facts; f.references = [Link(name: "o", columns: ["id"], table: 2, target: ["user_id"]), Link(name: "p", columns: ["email", "status"], table: 3, target: ["a", "b"])]; func change(_ column: String) -> Bool { var c = RowChange(users, f, row: ["id": "7", "email": "a", "status": "s", "age": "3"])!; c.set(column, to: "8"); return c.isNamedElse }
+        #expect(change("id") && change("email") && change("status") && !change("age")); #expect(RowChange(users, f, row: ["id": "7"], kind: .gone)?.isNamedElse == false && RowChange(users, f, row: ["id": "7"], kind: .new)?.isNamedElse == false && RowChange(users, f, row: ["id": "7"])?.isNamedElse == false)
+    }
+    @Test func findsManyRowsAtOnce() {
+        func keys(_ rows: [[String: String?]], _ names: [String] = ["id"]) -> String? { var f = facts; f.primaryKey = names; return f.keys(of: rows) }
+        #expect(keys([["id": "7"]]) == "id = 7" && keys([["id": "7"], ["id": "8"], ["id": nil], ["email": "a"]]) == "id in (7, 8)" && keys([["email": "it's"], ["email": "b"]], ["email"]) == "email in ('it''s', 'b')" && keys([["id": "7", "isActive": "t"], ["id": "8", "isActive": "f"]], ["id", "isActive"]) == "(id, \"isActive\") in ((7, true), (8, false))")
+        #expect(keys([]) == nil && keys([["id": nil], ["id": nil]]) == nil && keys([["id": "7"], ["id": "8"]], []) == nil); #expect(users.label == "users" && audit.label == "audit.log" && order.label == "order")
+    }
     @Test func writesValuesForTheirColumns() {
         func value(_ column: String, _ v: String?) -> String { facts.written(v, for: column) }
         #expect(value("path", "") == "''" && value("path", "a.b") == "'a.b'" && value("status", "") == "''" && value("created_at", "") == "null" && value("ref", "") == "null" && value("data", "") == "null", "an empty text only means null where it can't mean itself")
         #expect(value("weight", "0.1") == "'0.1'" && value("weight", "") == "null" && value("age", "12") == "12" && value("age", "twelve") == "'twelve'" && value("age", nil) == "null" && value("age", "-12") == "-12")
         #expect(value("age", "40.5") == "40.5" && facts.stored("40.5", for: "age") == "'40.5'" && facts.stored("1e3", for: "age") == "'1e3'" && facts.stored("-12", for: "age") == "-12" && facts.stored(nil, for: "age") == "null" && facts.stored("", for: "age") == "null" && facts.stored("0.5", for: "weight") == "'0.5'", "the server would round it without a word")
-        #expect(facts.delete(["id": "7"], in: users) == "delete from users where id = 7" && facts.insert(["id": "7", "email": "a", "status": nil], in: users) == "insert into users (id, email, status) values (7, 'a', null)")
+        #expect(facts.delete(["id": "7"], in: users) == "delete from users where id = 7" && facts.insert(["id": "7", "email": "a", "status": nil], in: users) == "insert into users (id, email, status) values (7, 'a', null)" && facts.insert([:], in: users) == "insert into users default values")
     }
     @Test func onlyAFinishedIndexTellsRowsApart() throws {
         func facts(_ more: String) throws -> TableFacts { try TableFacts(json: #"{"columns":[{"number":1,"name":"code","type":"text","typeID":25,"isRequired":true}],"indexes":[{"name":"i","columns":["code"],"isUnique":true,"text":"CREATE UNIQUE INDEX"\#(more)}]}"#, enums: []) }

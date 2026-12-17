@@ -106,7 +106,7 @@ final class LingerWindow: NSWindow {
     func windowWillExitFullScreen(_ notification: Notification) { buttonBar?.isHidden = false; model.isFullScreen = false }
     func windowDidExitFullScreen(_ notification: Notification) { placeLights(); root.needsLayout = true }
     private var buttonBar: NSView? { window.standardWindowButton(.closeButton)?.superview?.superview }
-    func windowDidBecomeKey(_ notification: Notification) { placeLights(); model.look(); model.refreshLine() }
+    func windowDidBecomeKey(_ notification: Notification) { placeLights(); model.look(); model.refreshLine(); model.seesDatabase() }
     func windowDidChangeOcclusionState(_ notification: Notification) { root.arrange() }
 }
 

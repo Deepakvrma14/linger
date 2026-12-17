@@ -162,7 +162,7 @@ import SwiftUI
     @objc func toggleDetails() { model.frontBrowser?.showsDetails.toggle() }
     @objc func toggleStructure() { model.frontBrowser?.page.showsStructure.toggle() }
     @objc func saveRows() { model.frontBrowser?.askWhereToSave() }
-    @objc func saveChanges() { if NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) != true { main.browserView.saveChanges() } }
+    @objc func saveChanges() { if model.panel == nil, NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) != true { main.browserView.saveChanges() } }
     @objc func databaseInTerminal() { if let d = model.frontBrowser?.database { model.databases.open(d) } }
     /// For the tests, in which nothing is launched.
     func use(_ model: Model, _ main: MainWindowController) { self.model = model; self.main = main }
@@ -187,7 +187,8 @@ import SwiftUI
         case #selector(toggleDetails): item.title = b?.showsDetails == true ? "Hide Details" : "Show Details"; return b.map { !$0.page.sql.isEmpty && !$0.page.showsStructure } ?? false
         case #selector(toggleStructure): item.title = b?.page.showsStructure == true ? "Show Rows" : "Show Structure"; return b?.page.look != nil
         case #selector(saveRows): return b.map { !$0.page.sql.isEmpty && !$0.page.isOnce && $0.saving == nil } ?? false
-        case #selector(saveChanges): return b != nil && main.browserView.hasChanges
+        // What lies over the rows, such as a form, has something else to save.
+        case #selector(saveChanges): return b != nil && model.panel == nil && main.browserView.hasChanges
         case #selector(reopenTerminal): return !model.workspace.closed.isEmpty
         case #selector(showQuestion): if case .needsYou = model.line { return true } else { return false }
         case #selector(answerNumber):

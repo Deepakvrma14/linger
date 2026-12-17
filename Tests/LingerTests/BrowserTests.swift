@@ -164,7 +164,7 @@ extension Windows {
 
     @Test func whatWillChangeIsMarked() async {
         let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); change(b, 2, "status", "new"); #expect(b.changed == [place(b, 2, "status"): "new"]); b.sql += " and true"; #expect(b.isDraft && !b.showsChanges && b.waiting.count == 1 && b.changed.count == 1, "what is written in the line changes nothing about that")
-        b.deleteRows(1...1); #expect(b.going == [1] && b.changed == [place(b, 2, "status"): "new"] && b.history.first?.text.hasSuffix(" and true") == true, "what was written isn't lost with that"); b.takeBack(); #expect(b.going.isEmpty && b.changed.isEmpty && !b.isDraft && b.sql == b.page.sql && b.history.first?.text.contains("delete from users") == true, "several at once can be found again")
+        b.deleteRows(1...1); #expect(b.going == [1] && b.changed == [place(b, 2, "status"): "new"] && b.sql.hasSuffix(" and true"), "what was written stays where it is"); b.takeBack(); #expect(b.history.contains { $0.text.hasSuffix(" and true") }); #expect(b.going.isEmpty && b.changed.isEmpty && !b.isDraft && b.sql == b.page.sql && b.history.first?.text.contains("delete from users") == true, "several at once can be found again")
     }
     @Test func severalChangesAreSavedTogether() async {
         let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "users")
@@ -182,7 +182,7 @@ extension Windows {
     @Test func takesBackOneStepAtATime() async {
         let (r, b) = await open(); defer { r.end() }; await go(r, b, "users"); change(b, 1, "name", "A"); change(b, 1, "name", "B"); change(b, 2, "name", "C")
         b.takeBackLast(); #expect(b.sql == "update users set name = 'B' where id = 2"); b.takeBackLast(); #expect(b.changed == [place(b, 1, "name"): "A"]); b.takeBackLast(); #expect(b.waiting.isEmpty && b.sql == b.page.sql)
-        change(b, 1, "name", "A"); change(b, 1, "name", "Chitra Iyer"); #expect(b.waiting.isEmpty && !b.isDraft, "as it was"); b.sql = "select half"; change(b, 1, "name", "A"); #expect(b.history.first?.text == "select half", "what was written by hand isn't lost"); b.takeBack(); #expect(b.history.first?.text == "select half")
+        change(b, 1, "name", "A"); change(b, 1, "name", "Chitra Iyer"); #expect(b.waiting.isEmpty && !b.isDraft, "as it was"); b.sql = "select half"; change(b, 1, "name", "A"); #expect(b.sql == "select half" && b.unsaved == 1, "what was written by hand stays there"); b.takeBack(); #expect(b.sql == "select half" && b.unsaved == 0); change(b, 1, "name", "A"); b.takeBackLast(); #expect(b.history.first?.text == "select half" && b.showsChanges && b.unsaved == 1, "first that goes, and then what waits can be seen"); b.takeBackLast(); #expect(b.unsaved == 0 && b.sql == b.page.sql)
     }
     @Test func changesAreNotLostByGoingElsewhere() async {
         let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; let d = r.model.databases; await go(r, b, "users"); change(b, 1, "name", "Zoë"); #expect(d.unfinished.map(\.name) == ["dev"])
@@ -243,7 +243,7 @@ extension Windows {
         let name = own("create function slow() returns trigger language plpgsql as $$ begin perform pg_sleep(1.2); return null; end $$; create constraint trigger slow after update on users deferrable initially deferred for each row execute function slow()"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "users"); let unknown = "The connection broke off. Look whether this was done before you run it again."
         b.sql = "update plain set b = 'x' from pg_sleep(3) where a = 1"; b.run(); await r.pause(0.3); cut(name); await settled(r, b); #expect(b.problem?.text == unknown && b.sql.hasPrefix("update plain"), "\(String(describing: b.problem))")
         await run(r, b, "begin"); await run(r, b, "update users set name = 'x' where id = 2"); b.endTransaction(keep: true); await r.pause(0.4); cut(name); await settled(r, b); #expect(b.problem?.text == unknown && !b.isInTransaction, "\(String(describing: b.problem))")
-        change(b, 1, "name", "Zoë"); b.save(); await r.pause(0.4); cut(name); await settled(r, b); #expect(b.problem?.text == "The connection broke off just when this was being saved. Look whether it was before you save it again." && b.waiting.count == 1, "\(String(describing: b.problem))"); b.takeBack()
+        change(b, 1, "name", "Zoë"); b.save(); await r.pause(0.4); cut(name); await settled(r, b); #expect(b.problem == nil && b.unsaved == 0 && person(name, 2) == "Zoë", "nothing had been kept yet, so it is simply done once more: \(String(describing: b.problem?.text))")
         b.sql = "update plain set b = 'x' from pg_sleep(5) where a = 1"; b.run(); await r.pause(0.2); b.stop(); await settled(r, b); #expect(b.problem?.text == "Stopped. Nothing was changed.", "\(String(describing: b.problem))")
         // The server doesn't answer any more, not even to that.
         await run(r, b, "select pg_backend_pid()"); let pid = Int32(b.page.rows[0][0]!)!; b.sql = "update plain set b = 'y' from pg_sleep(0.4) where a = 2"; b.run(); await r.pause(0.2); kill(pid, SIGSTOP); b.stop(); #expect(await r.wait { !b.isBusy }); kill(pid, SIGCONT); #expect(b.problem?.text == unknown, "\(String(describing: b.problem))")
@@ -287,7 +287,7 @@ extension Windows {
     @Test func asksBeforeSomethingIsLost() async {
         let name = own(), (r, b) = await open("dev", ["dev": name]), d = r.model.databases; defer { r.end() }; var asked: [String] = [], answer = false; r.model.ask = { title, text, button, _, then in asked.append("\(title) \(text) [\(button ?? "")]"); then(answer) }
         await run(r, b, "begin"); b.leave(); #expect(asked == ["Disconnect “dev”? A transaction is still open on “dev”, so what it has changed will be undone. [Disconnect]"] && d.shown === b, "\(asked)"); d.change(d["dev"]!); d.form?.port = "5433"; #expect(!d.save() && asked.count == 2 && d.shown === b && d.form != nil, "\(asked)"); d.cancel(); b.endTransaction(keep: false); await settled(r, b)
-        await go(r, b, "users"); change(b, 1, "name", "Zoë"); asked = []; d.disconnect("dev"); #expect(asked == ["Disconnect “dev”? 1 change on “dev” isn’t saved. [Disconnect]"] && d.shown === b, "\(asked)"); answer = true; d.disconnect("dev"); #expect(d.shown == nil && d.browser("dev") == nil && person(name, 2) == "Chitra Iyer")
+        await go(r, b, "users"); change(b, 1, "name", "Zoë"); asked = []; d.disconnect("dev"); #expect(asked == ["Disconnect “dev”? 1 change on “dev” isn’t saved and will be lost. [Disconnect]"] && d.shown === b, "\(asked)"); answer = true; d.disconnect("dev"); #expect(d.shown == nil && d.browser("dev") == nil && person(name, 2) == "Chitra Iyer")
     }
     @Test func savesWhileYouGoOn() async {
         let name = own("create view many as select i, pg_sleep(0.004) is null as x from generate_series(1, 150) i"), (r, b) = await open("dev", ["dev": name]), file = URL(fileURLWithPath: LivePostgres.folder + "/many.csv"); defer { r.end() }; b.sql = "select * from many limit 1"; b.run(); await settled(r, b); b.sql = "select * from many"; b.run(); await settled(r, b)

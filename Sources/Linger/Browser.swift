@@ -83,6 +83,17 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     /// Rows of another table that name the chosen one.
     struct Reference: Identifiable, Equatable { var id: String { link.name + link.target.joined() }; var table: Relation, link: Link, value: String, count: Int? }
     typealias Problem = Postgres.Problem
+    /// What someone is asked before it goes on. It is a part of the message that says it: whatever takes that away takes the question along, and then nobody has agreed to anything.
+    struct Question: Equatable, Sendable {
+        /// What was going to be done.
+        var about: [RowChange]
+        /// What someone else has made of these rows, as far as it has been said.
+        var news: [Waiting.News] = []
+        /// What goes along with it.
+        var along: [Postgres.Along] = []
+        /// It is about the way back from something that has been saved.
+        var isBack = false
+    }
 
     /// As the file calls it. For one of many on a server, with its own name behind: "dev/billing".
     let name: String
@@ -119,7 +130,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     private var seen: Set<RowChange.ID> = []
     /// The file that all rows are being written to.
     private(set) var saving: String?
-    private(set) var problem: Problem?
+    private(set) var problem: Problem? { didSet { if problem?.question != nil { askedAt = Date() } } }
     private(set) var problemRange: NSRange?
     private(set) var remark: Remark?
     var showsDetails = false { didSet { if showsDetails != oldValue { findReferences() } } }
@@ -201,7 +212,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     var places: [(table: String, count: Int)] {
         let here = tables
         guard !waiting.allSatisfy({ here.contains($0.table.id) }) else { return [] }
-        return waiting.reduce(into: [(table: String, count: Int)]()) { all, c in if let i = all.firstIndex(where: { $0.table == c.table.name }) { all[i].count += c.count } else { all.append((c.table.name, c.count)) } }
+        return waiting.reduce(into: [(table: String, count: Int)]()) { all, c in if let i = all.firstIndex(where: { $0.table == c.table.label }) { all[i].count += c.count } else { all.append((c.table.label, c.count)) } }
     }
     /// The tables that are on screen.
     private var tables: Set<UInt32> { Set(page.columns.map(\.table) + [page.table?.id].compactMap(\.self)) }
@@ -211,8 +222,15 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     private var own: String { isAboutChanges ? asked : page.sql }
     /// Someone has written something in the line.
     var isDraft: Bool { line != own }
-    /// What stands in the line is going to be saved.
+    /// The line says what waits, and nobody has written in it.
     var showsChanges: Bool { isAboutChanges && line == asked }
+    /// What waits, as someone has written it differently in the line. Nil when something else stands there, too, or nothing.
+    private var edited: [RowChange]? {
+        guard isAboutChanges, isDraft else { return nil }
+        let r = list.read(SQLText(sql).statements); return r.typed.isEmpty && !r.changes.isEmpty ? r.changes : nil
+    }
+    /// Return in the line saves what stands there.
+    var savesFromLine: Bool { showsChanges || edited != nil }
     var canGoBack: Bool { !back.isEmpty }
     var canGoForward: Bool { !forward.isEmpty }
     var history: [BrowserMemory.Typed] { _ = page; return model.databases.memory(entry).history }
@@ -255,7 +273,20 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         let a = try await ask { (p) async throws(Problem) in try await p.look(Catalog.query, seconds: 20) }
         guard let json = a.rows.first?.first ?? nil, let c = try? Catalog(json: json) else { throw Problem(text: "The list of tables can’t be read.") }
         catalog = c; known = [:]; model.databases.learned(self)
+        // What is on screen can be changed as before.
+        for id in tables { if let t = c[id] { _ = try await facts(of: t) } }
     }
+    /// How to get in is different now, and that is tried at once. What waits stays, and whatever only lives in the connection it was done in keeps that one.
+    func signInAnew() {
+        guard !isChanging else { return }
+        begin { [self] (job: Job) async throws(Problem) in
+            let isInside = main.map { $0.transaction != .none } ?? false
+            if !isInside, !hasSettings { main?.close(); aside?.close(); main = nil; aside = nil }
+            if main?.transaction != .failed { try await learn() }; mark()
+        }
+    }
+    /// Whether it is still the same database with that.
+    func stays(with d: Database) -> Bool { opened.map(d.leadsTo) ?? false }
     /// Finds out how large the databases on this server are.
     func measure() {
         Task { if let a = await beside({ (p) async throws(Problem) in try await p.look(Catalog.sizesQuery, seconds: 10) }), let json = a.rows.first?.first ?? nil, let all = try? JSONDecoder().decode([String: Double].self, from: Data(json.utf8)) { sizes = all } }
@@ -340,7 +371,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
 
     /// What is being done. `changing`: the statements, once it is clear that they change something.
     /// `line`: what stood above the rows at the time. `wish`: what it is going to save. `isUnwanted`: all of that has been taken back.
-    private final class Job { let number: Int, line: String, wish: [RowChange], start = Date(); var isSave: Bool { !wish.isEmpty }; var changing: String?, isStopped = false, isUnwanted = false; init(_ number: Int, _ changing: String?, _ line: String, _ wish: [RowChange]) { self.number = number; self.changing = changing; self.line = line; self.wish = wish } }
+    private final class Job { let number: Int, line: String, isSave: Bool, start = Date(); var wish: [RowChange], changing: String?, isStopped = false, isUnwanted = false; init(_ number: Int, _ changing: String?, _ line: String, _ wish: [RowChange]) { self.number = number; self.changing = changing; self.line = line; self.wish = wish; isSave = !wish.isEmpty } }
     /// Whether what was begun is still what is wanted.
     private func isCurrent(_ job: Job) -> Bool { turn == job.number }
     /// What is being done, and what comes after it.
@@ -364,9 +395,17 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             mustFinish = false; if let text = job.changing, let i = underway.firstIndex(of: text) { underway.remove(at: i) }
             isInTransaction = main.map { $0.transaction != .none } ?? false; isTransactionBroken = main?.transaction == .failed
             guard isCurrent(job) else { return }
-            if var u = unheard { unheard = nil; if let problem { u.hint = problem.text }; problem = u; problemRange = nil }
+            hear()
             isBusy = false; isSlow = false; changing = nil
         }
+    }
+    /// Says what went wrong while someone was elsewhere. A question about something that doesn't wait any more isn't one.
+    private func hear() {
+        guard var u = unheard else { return }
+        unheard = nil
+        if let q = u.question, !q.isBack, list.still(q.about).isEmpty { return }
+        if let problem { u.hint = [u.hint, problem.text].compactMap(\.self).joined(separator: " ") }
+        problem = u; problemRange = nil
     }
     /// Ends all of it. Between two statements of a script, the server has nothing to stop.
     func stop() { guard isBusy else { return }; for j in jobs { j.isStopped = true }; main?.stop() }
@@ -460,9 +499,9 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     private func enter(_ p: Page, _ job: Job, isTyped: Bool = false) {
         onLeave()
         // Someone has gone on writing while this was on its way.
-        let written = isDraft && sql != job.line ? sql : nil
-        if written == nil { keepDraft(); if !isTyped { onShow(job.start) } }
-        defer { if let written { sql = written } }
+        let written = isDraft && sql != job.line ? sql : nil, isAbout = isAboutChanges
+        if written == nil { leaveLine(); if !isTyped { onShow(job.start) } }
+        defer { if let written { sql = written; isAboutChanges = isAbout && !list.isEmpty } }
         // The same thing again is no step of its own.
         if page.sql != p.sql, !page.sql.isEmpty || !back.isEmpty { back.append(page); forward = []; if back.count > 30 { back.removeFirst() } } else { p.scroll = page.scroll; p.widths = page.widths }
         if page.look?.table == p.look?.table, p.look != nil { p.widths = page.widths; p.scroll.x = page.scroll.x; p.showsStructure = p.showsStructure || page.showsStructure && page.sql == p.sql }
@@ -479,15 +518,14 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     func goForward() { guard let p = forward.popLast() else { return }; step(to: p) { back.append($0) } }
     private func step(to p: Page, _ leave: (Page) -> Void) {
         if isBusy, !isChanging { turn += 1; main?.stop(isAsked: false); isBusy = false; isSlow = false; changing = nil }
-        onLeave(); keepDraft(); leave(page); remark = nil; shown(p); onShow(Date())
-        if let u = unheard { unheard = nil; problem = u }
+        onLeave(); leaveLine(); leave(page); remark = nil; shown(p); onShow(Date()); hear()
         if p.look != nil, p.readAt != changes { begin(isQuiet: true) { [self] (job: Job) async throws(Problem) in try await readAgain(p) } }
     }
     /// Rows can have changed since.
     func reload() {
         guard !page.isOnce else { return }
         let p = page
-        guard p.look != nil else { if !p.sql.isEmpty { keepDraft(); showLine(aboutChanges: false, isForced: true); perform(SQLText(p.sql).statements, isAgain: true) }; return }
+        guard p.look != nil else { if !p.sql.isEmpty { leaveLine(); showLine(aboutChanges: false, isForced: true); perform(SQLText(p.sql).statements, isAgain: true) }; return }
         begin { [self] (job: Job) async throws(Problem) in if let t = p.table { known[t.id] = nil }; try await readAgain(p) }
     }
     /// The same rows, as they are now. A statement of someone's own is only run again when it was quick.
@@ -505,10 +543,10 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         }
     }
     /// What tells a row from the others on screen: the keys in it, or else all of it.
-    private func sign(of row: Int, in p: Page) -> (words: [String?], isKey: Bool) {
+    private func sign(of row: Int, in p: Page) -> (words: [Exact], isKey: Bool) {
         guard p.rows.indices.contains(row) else { return ([], false) }
         let keys = p.single.sorted().compactMap { id in (known[id] ?? (p.table?.id == id ? p.facts : nil))?.key(of: record(row, of: id, in: p)) }
-        return keys.isEmpty ? (p.rows[row], false) : (keys, true)
+        return keys.isEmpty ? (p.rows[row].map { Exact($0) }, false) : (keys.map { Exact($0) }, true)
     }
     /// The rows can be in other places afterwards. What was chosen are still the same ones, or nothing is chosen any more. It counts what is chosen at this moment, not when someone began to read them again.
     private func replaceRows(of p: Page, _ body: () -> Void) {
@@ -652,9 +690,11 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     /// Where it is on screen by now.
     func place(of c: Cell) -> GridPlace? {
         let l = c.line
-        guard let column = page.columns.firstIndex(where: { $0.table == l.table.id && $0.column?.name == c.name }), let key = l.facts.key(of: l.row) else { return nil }
-        return page.rows.indices.first { l.facts.key(of: record($0, of: l.table.id)) == key }.map { GridPlace(row: $0, column: column) }
+        guard page.single.contains(l.table.id), let column = page.columns.firstIndex(where: { $0.table == l.table.id && $0.column?.name == c.name }), let key = l.facts.key(of: l.row) else { return nil }
+        return page.rows.indices.first { same(l.facts.key(of: record($0, of: l.table.id)), key) }.map { GridPlace(row: $0, column: column) }
     }
+    /// The one someone is writing in. When its row is saved meanwhile, it is about the row as it is then.
+    @ObservationIgnored var writing: Cell?
 
     /// Nothing happens to the database until it is saved. The line says what will.
     func change(row: Int, column: Int, to value: String?) { change([GridPlace(row: row, column: column)].compactMap(cell), to: value) }
@@ -665,41 +705,52 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     func deleteRows(_ lines: [Line]) { change { $0.remove(lines) } }
     /// Rows that were going to be deleted stay.
     func keepRows(_ lines: [Line]) { change { $0.keep(lines) } }
-    /// Another row like it, which can still be made different in the line.
+    /// Another row like it, as it is on screen. It can still be made different in the line.
     func duplicateRow(_ row: Int) { if let l = lines(row...row).first { duplicateRow(l) } }
     func duplicateRow(_ line: Line) {
-        let f = line.facts
-        guard let c = RowChange(line.table, f, row: line.row.filter { n, _ in !(f.identity.contains(n) && (f[n]?.standard != nil || f[n]?.isGenerated == true || f[n]?.kind == .number && f.identity.count == 1)) }, kind: .new) else { return }
-        change { $0.add(c) }; onWrite()
+        let f = line.facts; var row = line.row
+        if let c = waiting.first(where: { $0.kind == .values && $0.table.id == line.table.id && $0.fits(line.row) }) { for v in c.values { row.updateValue(v.value, forKey: v.column) } }
+        guard let c = RowChange(line.table, f, row: row.filter { n, _ in !(f.identity.contains(n) && (f[n]?.standard != nil || f[n]?.isGenerated == true || f[n]?.kind == .number && f.identity.count == 1)) }, kind: .new) else { return }
+        change(isWritten: true) { $0.add(c) }; onWrite()
     }
-    private func change(_ body: (inout Waiting) -> Void) {
-        let before = list; body(&list)
+    /// `isWritten`: someone wants to go on with it in the line. What else stands there has to make room.
+    private func change(isWritten: Bool = false, _ body: (inout Waiting) -> Void) {
+        let before = list; var isForced = isWritten
+        // What someone has written differently in the line counts, too. Anything else they have begun there stays.
+        if let all = edited { list.take(all); isForced = true } else if isWritten { keepDraft() }
+        body(&list)
         guard list.last != before.last else { return }
         // Something of what is just being saved has been taken back.
         if jobs.contains(where: { $0.isSave && !list.missing($0.wish).isSubset(of: before.missing($0.wish)) }) { stopSave() }
-        keepDraft(); remark = nil; told = nil; problem = nil; problemRange = nil; showLine(aboutChanges: true, isForced: true)
+        remark = nil; problem = nil; problemRange = nil; showLine(aboutChanges: true, isForced: isForced)
     }
 
-    /// The line says what waits, or what is shown. Whoever is writing in it isn't interrupted, unless it has to be.
+    /// The line says what waits, or what is shown. What someone has written there stays as it is, and about the same thing, unless it has been dealt with.
     private func showLine(aboutChanges: Bool, isForced: Bool = false) {
         let isWritten = isDraft && !isForced
-        asked = list.sql; isAboutChanges = aboutChanges && !list.isEmpty; if !isWritten { sql = own }
+        asked = list.sql
+        if isWritten { if list.isEmpty { isAboutChanges = false } } else { isAboutChanges = aboutChanges && !list.isEmpty; sql = own }
         mark()
     }
+    /// Something else is going to stand in the line. What has been written differently about what waits goes on waiting like that, and everything else can be found with ↑.
+    private func leaveLine() { if let all = edited { list.take(all) } else { keepDraft() } }
 
+    /// Goes through the rows on screen that these are about, as far as it is certain which ones those are.
+    private func each(_ all: [RowChange], _ body: (_ row: Int, _ change: RowChange, _ columns: [(at: Int, name: String)]) -> Void) {
+        // There can be very many of them, and very many rows. So each row is looked at once for each table.
+        for (table, all) in Dictionary(grouping: all.filter { $0.kind != .new }, by: \.table.id) where page.single.contains(table) {
+            let columns = page.columns.enumerated().compactMap { i, k in k.table == table ? k.column.map { (at: i, name: $0.name) } : nil }, names = all[0].facts.identity, key = names.compactMap { n in columns.first { $0.name == n }?.at }
+            guard !key.isEmpty, key.count == names.count else { continue }
+            let changes = Dictionary(all.map { c in (names.map { Exact(c.row[$0] ?? nil) }, c) }, uniquingKeysWith: { $1 })
+            for (r, row) in page.rows.enumerated() { if let c = changes[key.map { Exact(row[$0]) }] { body(r, c, columns) } }
+        }
+    }
     /// Finds the rows on screen that something waits for.
     private func mark() {
         var cells: [GridPlace: String?] = [:], rows: Set<Int> = [], found: Set<RowChange.ID> = []
-        // There can be very many of them, and very many rows. So each row is looked at once for each table.
-        for (table, all) in Dictionary(grouping: waiting.filter { $0.kind != .new }, by: \.table.id) {
-            let columns = page.columns.enumerated().compactMap { i, k in k.table == table ? k.column.map { (at: i, name: $0.name) } : nil }, names = all[0].facts.identity, key = names.compactMap { n in columns.first { $0.name == n }?.at }
-            guard !key.isEmpty, key.count == names.count else { continue }
-            let changes = Dictionary(all.map { c in (names.map { c.row[$0] ?? nil }, c) }, uniquingKeysWith: { $1 })
-            for (r, row) in page.rows.enumerated() {
-                guard let c = changes[key.map { row[$0] }] else { continue }
-                found.insert(c.id)
-                if c.kind == .gone { rows.insert(r) } else { for k in columns { if let v = c[k.name] { cells[GridPlace(row: r, column: k.at)] = .some(v) } } }
-            }
+        each(waiting) { r, c, columns in
+            found.insert(c.id)
+            if c.kind == .gone { rows.insert(r) } else { for k in columns { if let v = c[k.name] { cells[GridPlace(row: r, column: k.at)] = .some(v) } } }
         }
         if cells != changed { changed = cells }
         if rows != going { going = rows }
@@ -709,12 +760,13 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     /// Leads to what waits and isn't on screen: to those rows, and no others.
     func showHidden() {
         guard let t = hidden.first?.table else { return }
-        let all = waiting.filter { $0.table.id == t.id && $0.kind != .new }
+        var all = waiting.filter { $0.table.id == t.id && $0.kind != .new }
+        // So many fit on one page. The others are the next ones that can't be seen then.
+        if all.count > Self.most { all = Array(all.filter { !seen.contains($0.id) }.prefix(Self.most)) }
         begin { [self] (job: Job) async throws(Problem) in
             let f = try await facts(of: t); var look = Look.opening(t, f)
-            // With very many, the whole table is easier to read than where they are.
             if let one = all.first, all.count == 1, f.identity.count == 1, let key = one.row[f.identity[0]] ?? nil { look.conditions = [.test(f.identity[0], .is, key)] }
-            else if (1...30).contains(all.count) { look.conditions = [.sql(all.compactMap { f.key(of: $0.row) }.map { f.identity.count > 1 ? "(\($0))" : $0 }.joined(separator: " or "))] }
+            else if let these = f.keys(of: all.map(\.row)) { look.conditions = [.sql(these)] }
             try await show(look, job); if isCurrent(job) { showLine(aboutChanges: true) }
         }
     }
@@ -722,129 +774,185 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     /// All of it, in whatever table. When that is just being saved, it is stopped.
     func takeBack() {
         if isSaving { stopSave(isUnwanted: true) }
-        keepDraft(); if list.all.count > 1 { remember(list.sql) }
-        list.takeBackAll(); told = nil; problem = nil; problemRange = nil; showLine(aboutChanges: false, isForced: true)
+        if isAboutChanges { keepDraft() }; if list.all.count > 1 { remember(list.sql) }
+        // What someone has begun to write above a page isn't about these.
+        list.takeBackAll(); problem = nil; problemRange = nil; showLine(aboutChanges: false, isForced: isAboutChanges)
     }
     /// Esc does something here.
     var canTakeBack: Bool { isSaving || isAsking || list.canTakeBack(in: tables) }
-    /// Someone has been told something, and can save all the same or take that back.
-    var isAsking: Bool { problem.map { [Problem.changed, Problem.more].contains($0.code) } ?? false }
+    /// Someone has been asked something. Doing it again is a yes, and Esc is a no.
+    var isAsking: Bool { problem?.question != nil }
+    /// When that came into view. Pressing twice, or for long, can't be the answer to something nobody has read yet.
+    @ObservationIgnored private var askedAt = Date.distantPast
+    static var readingTime = 0.7
+    private var hasBeenRead: Bool { Date().timeIntervalSince(askedAt) >= Self.readingTime }
+    /// All of this is in view again, after something else has been. What was asked meanwhile hasn't been read before.
+    func isSeenAgain() { if isAsking { askedAt = Date() } }
     /// One step: what has been written in the line, or else the last change to what is on screen. While something is being saved, that is stopped, and it goes on waiting.
     func takeBackLast() {
         if isSaving { stopSave(); return }
-        let isAnswer = isAsking; problem = nil; problemRange = nil
-        if !isAnswer, isDraft { keepDraft(); sql = own; return }
-        // The answer is about what was asked, whatever is on screen.
-        guard isAnswer ? list.takeBackLast() : list.takeBackLast(in: tables) else { return }
-        let here = tables; told = nil; showLine(aboutChanges: waiting.contains { here.contains($0.table.id) })
+        let here = tables, question = problem?.question
+        if let q = question {
+            guard hasBeenRead else { return }
+            problem = nil; problemRange = nil
+            if q.isBack { return }
+            // The answer is about what was asked, and not about what someone did last.
+            let gone = q.about.filter { $0.kind == .gone }
+            if !q.news.isEmpty || !gone.isEmpty {
+                if q.news.isEmpty { list.spare(gone) } else { list.yield(q.news) }
+                showLine(aboutChanges: waiting.contains { here.contains($0.table.id) }, isForced: isAboutChanges); return
+            }
+        }
+        problem = nil; problemRange = nil
+        if question == nil, isDraft { keepDraft(); showLine(aboutChanges: isAboutChanges || waiting.contains { here.contains($0.table.id) }, isForced: true); return }
+        guard question != nil ? list.takeBackLast() : list.takeBackLast(in: here) else { return }
+        showLine(aboutChanges: waiting.contains { here.contains($0.table.id) }, isForced: isAboutChanges)
     }
 
-    /// Saves everything that waits: all of it, or nothing.
+    /// Saves everything that waits, or of that what the line says: all of it, or nothing. When something has been asked, this is the yes.
     func save() {
-        guard !list.isEmpty, Date().timeIntervalSince(askedAt) >= Self.readingTime else { return }
-        // Someone has written a change differently in the line, and that is what they want to be saved.
-        if isAboutChanges, isDraft, !list.replaced(by: SQLText(sql).statements.map(\.text)).isEmpty { run(); return }
-        keep(list.all)
+        guard !list.isEmpty else { return }
+        let question = problem?.question.flatMap { $0.isBack ? nil : $0 }
+        guard question == nil || hasBeenRead else { return }
+        guard let wish = chosen() else { problem = Problem(text: "This can’t be saved as it is written here.", hint: "Press Return to run it, or Esc to go back to what waits."); problemRange = nil; return }
+        // What has been written there is what it is already.
+        guard !wish.isEmpty else { keepDraft(); note("It is like that already."); problem = nil; problemRange = nil; showLine(aboutChanges: true, isForced: true); return }
+        if let q = question { list.insist(q.news) }
+        keep(list.still(wish), known: question.flatMap { $0.about == wish ? $0.along : nil } ?? [])
     }
-    /// When someone was asked to save again. Pressing twice, or for long, can't be the answer to something nobody has read yet.
-    @ObservationIgnored private var askedAt = Date.distantPast
-    static var readingTime = 0.7
-    /// What goes along with these, as someone has been told.
-    @ObservationIgnored private var told: (changes: [RowChange], along: [Postgres.Along])?
-    /// `isBack`: these are the way back from something that has been saved, and don't wait here.
-    private func keep(_ wish: [RowChange], isBack: Bool = false) {
+    /// What the line says about what waits, and everything when it doesn't say anything about that. Nil when there is something else mixed into it.
+    private func chosen() -> [RowChange]? {
+        guard isAboutChanges, isDraft else { return list.all }
+        let r = list.read(SQLText(sql).statements)
+        if r.isEmpty { showLine(aboutChanges: true, isForced: true); return list.all }
+        // It isn't about them any more, so it stays there. Unless it changes something else: it can have been made of one of them, and then that one isn't what is meant.
+        if r.changes.isEmpty, r.typed.allSatisfy({ $0.instead == nil && $0.statement.purpose == .reads }) { isAboutChanges = false; return list.all }
+        guard r.typed.isEmpty else { return nil }
+        list.take(r.changes); let wish = list.still(r.changes)
+        guard wish.count == list.all.count, wish.reduce(0, { $0 + $1.count }) == list.count else { return wish }
+        // It says all of it, so it can stand there in order.
+        showLine(aboutChanges: true, isForced: true); return list.all
+    }
+
+    /// As the server gets it.
+    private static func edit(_ c: RowChange) -> Postgres.Edit {
+        let told = c.told.isEmpty ? "" : " returning " + c.told.map(sqlName).joined(separator: ", "), isGone = c.kind == .gone
+        return Postgres.Edit(sql: c.exact + (isGone ? "" : told), check: c.check, hold: c.hold, expected: c.expected, again: isGone ? told : "", look: c.look, table: c.table.id, isDeletion: isGone, isNamedElse: c.isNamedElse)
+    }
+    /// `known`: what goes along with these, as someone has been told. `isBack`: they are the way back from something that has been saved, and don't wait here.
+    private func keep(_ wish: [RowChange], known: [Postgres.Along] = [], isBack: Bool = false) {
         let text = wish.map(\.sql).joined(separator: ";\n")
         guard !wish.isEmpty, !underway.contains(text) else { return }
         // The file can say so since it was changed.
         if isCareful { problem = Problem(text: readOnly, hint: isBack ? "Nothing has been put back." : "Nothing has been saved."); problemRange = nil; return }
-        let before = failures, until = isBack ? 0 : list.last
+        let before = failures, until = isBack ? 0 : list.last, offer = isBack ? remark : nil
+        // What was in the way the last time is said again if it still is.
+        if unheard?.question != nil { unheard = nil }
         begin(changing: text, saving: isBack ? [] : wish) { [self] (job: Job) async throws(Problem) in
             // Something else may have been done first. When that went wrong, nobody had heard of it yet.
             guard isBack || failures == before else { return }
-            var all = isBack ? wish : job.isUnwanted ? [] : list.still(wish), answers: [Postgres.Answer] = []
+            var all = isBack ? wish : job.isUnwanted ? [] : list.still(job.wish), answers: [Postgres.Answer] = [], tries = 0
             guard !all.isEmpty else { _ = await refresh([], job); return }
             while !all.isEmpty {
-                let edits = all.map { c in
-                    let told = c.told.isEmpty ? "" : " returning " + c.told.map(sqlName).joined(separator: ", ")
-                    return Postgres.Edit(sql: c.exact + (c.kind == .gone ? "" : told), check: c.check, hold: c.hold, expected: c.expected, again: c.kind == .gone ? told : "", look: c.look, table: c.table.id, isDeletion: c.kind == .gone)
-                }
-                // Whoever takes back a new row doesn't want to keep what came with it.
-                let known = isBack ? nil : told?.changes == all ? told!.along : []
-                do throws(Problem) { answers = try await ask { (c) async throws(Problem) in if job.isStopped { throw .stopped }; return try await c.edit(edits, along: known) }; break } catch {
-                    // Someone else has had the same idea, or it did work the last time.
-                    if let i = error.index, error.code == Problem.changed && all[i].kind == .values && all[i].values.map(\.value) == error.found || error.code == Problem.gone && all[i].kind == .gone { list.saved([all[i]], [Dictionary(all[i].values.map { ($0.column, $0.value) }, uniquingKeysWith: { $1 })], until: until); all.remove(at: i); continue }
-                    await notKept(error, all, isBack, job); return
+                let now = all, edits = now.map(Self.edit), isUnfinished = now.contains { $0.facts.hasTriggers }
+                do throws(Problem) {
+                    answers = try await ask { (c) async throws(Problem) in
+                        if job.isStopped { throw .stopped }
+                        return try await c.edit(edits, along: known) { i, a in isUnfinished ? now[i].final(a.first) : nil }
+                    }
+                    break
+                } catch {
+                    tries += 1; var isDone: Set<Int> = [], heard: [(change: RowChange, row: [String: String?])] = [], news: [Waiting.News] = [], gone: [RowChange] = []
+                    for x in error.clashes {
+                        let c = now[x.index]
+                        // Someone else has had the same idea, or it did work the last time.
+                        guard let found = x.found else { if c.kind == .gone { isDone.insert(x.index); heard.append((c, [:])) } else { gone.append(c) }; continue }
+                        var theirs: [String: String?] = [:], mine: [String: String?] = [:]
+                        for (n, (now, before)) in zip(c.checked, zip(found, c.expected)) where !same(now, before) { if let v = c[n], same(v, now) { mine.updateValue(now, forKey: n) } else { theirs.updateValue(now, forKey: n) } }
+                        if !theirs.isEmpty { news.append(.init(c, now: theirs)) }
+                        guard !mine.isEmpty else { continue }
+                        heard.append((c, mine)); if let rest = c.on(mine) { all[x.index] = rest; if !isBack { list.insist([.init(c, now: mine)]) } } else { isDone.insert(x.index) }
+                    }
+                    if !isDone.isEmpty {
+                        let done = isDone.sorted().map { now[$0] }
+                        list.saved(done, done.map { c in Dictionary(c.values.map { ($0.column, $0.value) }, uniquingKeysWith: { $1 }) }, until: until); all = all.indices.filter { !isDone.contains($0) }.map { all[$0] }
+                    }
+                    // Whoever goes on with such a row sees what is in it now.
+                    if !heard.isEmpty { follow(heard.map(\.change), heard.map(\.row)) }
+                    if !error.clashes.isEmpty, news.isEmpty, gone.isEmpty, tries < 5 { continue }
+                    await notKept(error, now, news, gone, isBack, offer, job); return
                 }
             }
             changes += 1
-            var stored = zip(all, answers).map { c, a in c.row.merging(Dictionary(zip(a.columns.map(\.name), a.rows.first ?? []), uniquingKeysWith: { $1 })) { $1 } }
-            if !isBack { for i in all.indices where all[i].kind == .new { if let now = await newest(all[i], stored[i]) { stored[i] = now } } }
-            let ways = isBack ? [] : zip(all, stored).compactMap { $0.reverse(stored: $1) }
-            list.saved(all, stored, until: until); put(all, stored)
-            remark = all.isEmpty ? Remark(text: "It is like that already.") : Remark(text: Self.words(all) + Self.words(answers.last?.along ?? [], isOne: all.count { $0.kind == .gone } == 1), button: ways.count == all.count && !isBack ? "Put Back" : nil, action: .putBack(ways.reversed()))
-            let here = tables; showLine(aboutChanges: isAboutChanges && waiting.contains { here.contains($0.table.id) })
+            let stored = zip(all, answers).map { c, a in c.row.merging(a.first) { $1 } }, ways = isBack ? [] : zip(all, stored).compactMap { $0.reverse(stored: $1) }, isSaid = !isBack && isAboutChanges && sql == job.line
+            list.saved(all, stored, until: until); follow(all, stored)
+            for j in jobs where j !== job { j.wish = Waiting.left(of: j.wish, after: all, stored) }
+            remark = all.isEmpty ? Remark(text: "It is like that already.") : Remark(text: Self.words(all) + Self.words(answers.last?.along ?? [], with: all), button: ways.count == all.count && !isBack ? "Put Back" : nil, action: .putBack(ways.reversed()))
+            let here = tables; showLine(aboutChanges: isAboutChanges && waiting.contains { here.contains($0.table.id) }, isForced: isSaid)
             if isCurrent(job), !isDraft { onShow(job.start) }
             if let why = await refresh([], job) { remark?.text += ". The rows here couldn’t be loaded again: \(why)" }
         }
     }
-    /// A new row as it is in the end. A trigger can have filled in more after it was added, and whoever takes it back has to know that.
-    private func newest(_ c: RowChange, _ stored: [String: String?]) async -> [String: String?]? {
-        guard let query = RowChange(c.table, c.facts, row: stored, kind: .gone)?.check, let a = try? await ask({ (p) async throws(Problem) in try await p.look(query, seconds: 5) }), a.rows.count == 1 else { return nil }
-        return stored.merging(Dictionary(zip(a.columns.map(\.name), a.rows[0]), uniquingKeysWith: { $1 })) { $1 }
-    }
 
-    /// A result that isn't simply a table may not be read again, so it gets the new values put in.
-    private func put(_ all: [RowChange], _ stored: [[String: String?]]) {
-        guard page.look == nil, !page.rows.isEmpty else { return }
+    /// What has been saved is on screen at once, and whatever comes next about these rows is about what they are now. They are read again after that, unless someone has gone on to something else, and a result that isn't simply a table may not be.
+    private func follow(_ all: [RowChange], _ stored: [[String: String?]]) {
+        if let w = writing { writing = Cell(line: w.line.after(all, stored), name: w.name) }
+        let now = Dictionary(zip(all, stored).map { ($0.id, $1) }, uniquingKeysWith: { $1 }); var new: [(at: GridPlace, value: String?)] = [], gone: Set<Int> = []
+        each(all) { r, c, columns in if c.kind == .gone { gone.insert(r) } else { for k in columns { if let v = now[c.id]?[k.name] { new.append((GridPlace(row: r, column: k.at), v)) } } } }
+        guard !new.isEmpty || !gone.isEmpty else { return }
         replaceRows(of: page) {
-            for (c, s) in zip(all, stored) where c.kind != .new {
-                let fitting = page.rows.indices.filter { c.fits(record($0, of: c.table.id)) }
-                if c.kind == .gone { for r in fitting.reversed() { page.rows.remove(at: r) } } else { for r in fitting { for (i, k) in page.columns.enumerated() where k.table == c.table.id { if let n = k.column?.name, let v = s[n] { page.rows[r][i] = v } } } }
-            }
+            for n in new { page.rows[n.at.row][n.at.column] = n.value }
+            for r in gone.sorted(by: >) { page.rows.remove(at: r) }
+            if case .exact(let n)? = page.total { page.total = .exact(max(0, n - gone.count)) }
             page.version += 1
         }
         keepCursor(page); mark()
     }
 
     /// Says what was in the way. Nothing of it was kept, so all of it goes on waiting.
-    private func notKept(_ e: Problem, _ all: [RowChange], _ isBack: Bool, _ job: Job) async {
-        // It was stopped because all of it has been taken back, so there is nothing to say.
-        if job.isUnwanted, e.wasStopped { return }
-        let end = isBack ? "Nothing has been put back." : "Nothing has been saved.", c = e.index.map { all[$0] }, isOne = all.count == 1, here = tables
+    private func notKept(_ e: Problem, _ all: [RowChange], _ news: [Waiting.News], _ gone: [RowChange], _ isBack: Bool, _ offer: Remark?, _ job: Job) async {
+        // It was stopped because all of it has been taken back, so there is nothing to say. Unless nobody knows whether that came in time.
+        if job.isUnwanted, e.wasStopped, !e.isUnknown { return }
+        let end = isBack ? "Nothing has been put back." : "Nothing has been saved.", here = tables
         // What isn't on screen needs its name.
-        func at(_ c: RowChange?) -> String { c.map { isCurrent(job) && here.contains($0.table.id) ? "" : " in \($0.table.name)" } ?? "" }
-        var p = e, range: NSRange?, spot = c?.values.first?.column
+        func at(_ some: [RowChange]) -> String { guard let t = some.first?.table, some.allSatisfy({ $0.table.id == t.id }), !isCurrent(job) || !here.contains(t.id) else { return "" }; return " in \(t.label)" }
+        var p = e, range: NSRange?, c = e.index.map { all[$0] }, spot = c?.values.first?.column, question: Question?
         switch e.code {
-        case Problem.changed:
-            guard let c, let found = e.found else { break }
-            let theirs = zip(c.checked, zip(found, c.expected)).filter { $1.0 != $1.1 }.map { (column: $0, now: $1.0) }, before = list.last; spot = theirs.first?.column
-            if !isBack { list.meet(c, Dictionary(theirs.map { ($0.column, $0.now) }, uniquingKeysWith: { $1 })) }
-            let isAsked = list.last != before
-            p = Problem(text: Self.words(theirs, at(c)), hint: end + (!isAsked ? "" : c.kind == .gone ? " Save again to delete the row all the same, or press Esc to keep it." : theirs.count == 1 ? " Save again to write yours over it, or press Esc to leave it." : " Save again to write yours over them, or press Esc to leave them."), code: isAsked ? e.code : "")
-        case Problem.gone:
-            p = Problem(text: isOne ? "This row\(at(c)) isn’t there any more." : at(c).isEmpty ? "One of these rows isn’t there any more." : "One of the rows\(at(c)) isn’t there any more.", hint: end); if !isBack, let c { list.drop([c]) }
+        case _ where !gone.isEmpty:
+            let n = gone.count, place = at(gone); c = gone[0]; spot = nil
+            p = Problem(text: all.count == 1 ? "This row\(place) isn’t there any more." : "\(n == 1 ? "One" : longCount(n)) of \(place.isEmpty ? "these rows" : "the rows\(place)") \(n == 1 ? "isn’t" : "aren’t") there any more.", hint: end, code: Problem.gone)
+            // There is nothing left to change in those. Whatever else was in the way is asked about the next time.
+            if !isBack { list.drop(gone) }
+        case _ where !news.isEmpty:
+            // Only so much that someone can read it. The others are asked about after that.
+            var some: [Waiting.News] = [], n = 0; for x in news { if !some.isEmpty, n + x.now.count > 6 { break }; some.append(x); n += x.now.count }
+            c = some[0].change; spot = some[0].change.checked.first { some[0].now.keys.contains($0) }
+            p = Problem(text: Self.words(some, of: news.count, at(news.map(\.change))), hint: end, code: Problem.changed)
+            guard !isBack else { break }
+            let deletions = some.count { $0.change.kind == .gone }; question = Question(about: all, news: some)
+            p.hint = end + (deletions == 0 ? (n == 1 ? " Save again to write yours over it, or press Esc to leave it." : " Save again to write yours over them, or press Esc to leave them.")
+                : deletions < some.count ? " Save again to go ahead all the same, or press Esc to leave these rows as they are." : deletions == 1 ? " Save again to delete the row all the same, or press Esc to keep it." : " Save again to delete them all the same, or press Esc to keep them.")
+                + (some.count < news.count ? " The others come after that." : "")
         case Problem.more:
-            let gone = all.filter { $0.kind == .gone }, n = gone.count, before = list.last, places = Set(gone.map(\.table.id)).count == 1 ? at(gone[0]) : ""
-            list.ask(about: gone); let isAsked = list.last != before
-            p = Problem(text: "Deleting \(n == 1 ? "this row" : "these \(longCount(n)) rows")\(places) also \([Self.rows(e.along, \.gone).map { "deletes " + $0 }, Self.rows(e.along, \.changed).map { "changes " + $0 }].compactMap(\.self).joined(separator: " and ")).", hint: "Nothing has been saved yet\(isInTransaction ? "" : ", and there is no way back from this"). Save again to go ahead\(isAsked ? ", or press Esc to take it back" : "").", code: isAsked ? e.code : "")
-        case Problem.several: p = Problem(text: "There is more than one row like this\(at(c)), so it isn’t clear which one is meant.", hint: end)
+            question = Question(about: all, along: e.along, isBack: isBack); let n = all.count { $0.kind == .gone }
+            p = Problem(text: words(asking: e.along, all, isBack, at), hint: "Nothing has been \(isBack ? "put back" : "saved") yet\(isInTransaction ? "" : ", and there is no way back from this"). " + (isBack ? "Press Put Back again to go ahead." : "Save again to go ahead, or press Esc to \(n == 1 ? "keep it" : n > 1 ? "keep them" : all.count == 1 ? "take it back" : "take the last one back")."), code: e.code)
+        case Problem.several: p = Problem(text: "There is more than one row like this\(at(c.map { [$0] } ?? [])), so it isn’t clear which one is meant.", hint: end)
         default:
-            if e.isUnknown { p = Problem(text: "The connection broke off just when this was being saved. Look whether it was before you save it again.", isLost: true) }
+            if e.isUnknown { p = Problem(text: "The connection broke off just when this was being saved. Look whether it was\(job.isUnwanted ? "." : " before you save it again.")", isLost: true) }
             else if e.wasStopped { p = Problem(text: "Stopped.", hint: end) } else if !e.isLost || e.text != Self.lostTransaction { p.hint = [e.hint, end].compactMap(\.self).joined(separator: " ") }
         }
         if !isBack {
             // It stays in the line, so that it can be put right there.
-            showLine(aboutChanges: true); let parts = SQLText(asked).statements
-            if sql == asked, let c, let i = e.index, parts.count == all.count, let at = e.position {
+            showLine(aboutChanges: true)
+            if let c, let at = e.position, let s = SQLText(sql).statements.first(where: { same($0.text, c.sql) }) {
                 // In the line, the table stands without its schema.
-                let short = Array(c.sql.unicodeScalars), long = Array(c.exact.unicodeScalars), same = zip(short, long).prefix { $0 == $1 }.count
-                var e = e; e.position = at > same + 1 ? at - (long.count - short.count) : at; range = place(e, in: parts[i])
+                let short = Array(c.sql.unicodeScalars), long = Array(c.exact.unicodeScalars), alike = zip(short, long).prefix { $0 == $1 }.count
+                var e = e; e.position = at > alike + 1 ? at - (long.count - short.count) : at; range = place(e, in: s)
             }
-        }
-        failed(p, at: range, job)
-        told = e.code == Problem.more ? (all, e.along) : nil; if [Problem.changed, Problem.more].contains(e.code) { askedAt = Date() }
+        } else if question != nil || gone.isEmpty && news.isEmpty { remark = offer }
+        p.question = question; failed(p, at: range, job)
         if e.isLost { changes += 1 }
-        if e.isLost || [Problem.changed, Problem.gone].contains(e.code) { page.readAt = -1; _ = await refresh([], job) }
+        if e.isLost || !e.clashes.isEmpty { page.readAt = -1; _ = await refresh([], job) }
         guard isCurrent(job), let c, let r = page.rows.indices.first(where: { c.fits(record($0, of: c.table.id)) }) else { return }
         page.anchor = nil; page.cursor = GridPlace(row: r, column: spot.flatMap { n in page.columns.firstIndex { $0.table == c.table.id && $0.column?.name == n } } ?? page.cursor?.column ?? 0)
     }
@@ -855,17 +963,39 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         let parts = named.map { (n: $0[keyPath: how], place: $0.table) } + (rest.isEmpty ? [] : [(n: rest.reduce(0) { $0 + $1[keyPath: how] }, place: "\(rest.count) other tables")])
         return parts.enumerated().map { i, p in "\(longCount(p.n))\(i > 0 ? "" : p.n == 1 ? " row" : " rows") in \(p.place)" }.formatted(.list(type: .and))
     }
-    /// The same, after it is done.
-    private static func words(_ along: [Postgres.Along], isOne: Bool) -> String {
-        let gone = rows(along, \.gone), changed = rows(along, \.changed)
-        return (gone.map { ", and \($0) with \(isOne ? "it" : "them")" } ?? "") + (changed.map { (gone == nil ? ", and " : ", ") + $0 + " changed" } ?? "")
+    /// What goes along with these, before anything of it is done.
+    private func words(asking along: [Postgres.Along], _ all: [RowChange], _ isBack: Bool, _ at: ([RowChange]) -> String) -> String {
+        // Only some of them can be the reason.
+        let some = all.filter { $0.kind == .gone || $0.isNamedElse || $0.facts.hasTriggers }, reasons = some.isEmpty ? all : some, kinds = Set(reasons.map { $0.kind == .gone ? "deleting" : $0.kind == .new ? "adding" : "changing" })
+        let what = isBack ? "putting this back" : kinds.count > 1 ? "saving this" : "\(kinds.first!) \(reasons.count == 1 ? "this row" : "these \(longCount(reasons.count)) rows")\(at(reasons))"
+        let known = along.filter { $0 != .unknown }, empty = known.filter(\.isEmptied).map(\.table)
+        guard !known.isEmpty else { return "Nobody can say whether \(what) takes other rows along: the database doesn’t keep count." }
+        let parts = [empty.isEmpty ? nil : "empties " + empty.formatted(.list(type: .and)), Self.rows(known, \.gone).map { "deletes " + $0 }, Self.rows(known, \.changed).map { "changes " + $0 }].compactMap(\.self)
+        return what.prefix(1).uppercased() + what.dropFirst() + " also \(parts.formatted(.list(type: .and)))." + (known.count < along.count ? " There can be more, because the database doesn’t keep count." : "")
     }
-    /// What someone else has made of a row. `place`: " in users", when that isn't obvious.
+    /// The same, after it is done.
+    private static func words(_ along: [Postgres.Along], with all: [RowChange]) -> String {
+        let gone = rows(along, \.gone), changed = rows(along, \.changed), n = all.count { $0.kind == .gone }, empty = along.filter(\.isEmptied).map(\.table)
+        let parts = [gone.map { $0 + (n == 0 ? " deleted" : n == 1 ? " with it" : " with them") }, changed.map { $0 + " changed" }, empty.isEmpty ? nil : empty.formatted(.list(type: .and)) + " emptied"].compactMap(\.self)
+        return parts.enumerated().map { i, s in (i == 0 ? ", and " : ", ") + s }.joined()
+    }
+    private static func short(_ s: String?, _ most: Int) -> String { s.map { "“\($0.count > most ? $0.prefix(most - 1) + "…" : $0[...])”" } ?? "null" }
+    /// What someone else has made of some of these rows. `n`: how many there are in all. `place`: " in users", when that isn't obvious.
+    private static func words(_ some: [Waiting.News], of n: Int, _ place: String) -> String {
+        func theirs(_ x: Waiting.News) -> [(column: String, now: String?)] { x.change.checked.filter(x.now.keys.contains).map { ($0, x.now[$0] ?? nil) } }
+        guard n > 1 else { return words(theirs(some[0]), place) }
+        let isMixed = Set(some.map(\.change.table.id)).count > 1
+        let rows = some.map { x in
+            let all = theirs(x), few = all.count > 3 ? Array(all.prefix(2)) : all, key = x.change.facts.identity.map { "\($0) \((x.change.row[$0] ?? nil).map { $0.count > 12 ? $0.prefix(8) + "…" : $0[...] } ?? "null")" }.joined(separator: ", ")
+            return key + (isMixed ? " in \(x.change.table.label)" : "") + " has " + (few.map { "\($0.column) \(short($0.now, 30))" } + (few.count < all.count ? ["\(all.count - few.count) other values"] : [])).formatted(.list(type: .and))
+        }
+        return "Someone has changed \(longCount(n)) \(place.isEmpty ? "of these rows" : "rows\(place)") meanwhile. \(some.count < n ? "The first \(some.count == 1 ? "one" : "\(some.count)"):" : "Now") \(rows.count > 1 && rows.contains { $0.contains(", ") || $0.contains(" and ") } ? rows.joined(separator: "; ") : rows.formatted(.list(type: .and)))."
+    }
+    /// What someone else has made of one row.
     private static func words(_ theirs: [(column: String, now: String?)], _ place: String) -> String {
-        func short(_ s: String?) -> String { let most = theirs.count == 1 ? 60 : 30; return s.map { "“\($0.count > most ? $0.prefix(most - 1) + "…" : $0[...])”" } ?? "null" }
         let names = theirs.map(\.column)
         if names.count > 3 { return "Someone has changed \(names.prefix(2).joined(separator: ", ")) and \(names.count - 2) other values of \(place.isEmpty ? "this row" : "a row" + place) meanwhile." }
-        return "Someone has changed \(names.formatted(.list(type: .and)))\(place) meanwhile. \(names.count == 1 ? "It is" : "They are") \(theirs.map { short($0.now) }.formatted(.list(type: .and))) now."
+        return "Someone has changed \(names.formatted(.list(type: .and)))\(place) meanwhile. \(names.count == 1 ? "It is" : "They are") \(theirs.map { short($0.now, theirs.count == 1 ? 60 : 30) }.formatted(.list(type: .and))) now."
     }
 
     /// The keyboard is in the line.
@@ -885,7 +1015,8 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     func act() {
         switch remark?.action {
         case .file(let url)?: NSWorkspace.shared.activateFileViewerSelecting([url])
-        case .putBack(let all)?: keep(all, isBack: true)
+        // When it has been asked what else goes with it, this is the yes.
+        case .putBack(let all)?: if let q = problem?.question, q.isBack { if hasBeenRead { keep(all, known: q.along, isBack: true) } } else { keep(all, isBack: true) }
         case nil: break
         }
     }
@@ -896,15 +1027,16 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     func run() {
         let text = line
         if text.isEmpty { showLine(aboutChanges: false, isForced: true); return }
-        if showsChanges { save(); return }
+        if savesFromLine { if Date().timeIntervalSince(restAt) >= Self.readingTime { save() }; return }
         if text.hasPrefix("\\") { runShort(text); return }
-        let all = SQLText(sql).statements, risks = all.compactMap(\.risk)
+        // Among what waits, only what can't be saved is run. The rest goes on waiting.
+        let read = isAboutChanges ? list.read(SQLText(sql).statements).typed : SQLText(sql).statements.map { Waiting.Reading.Typed($0) }, all = read.map(\.statement), risks = all.compactMap(\.risk)
         // A second Return, or a double click. Once is enough.
         guard !all.isEmpty, !underway.contains(text) else { return }
         if let why = refused(all) { remember(text); problem = Problem(text: why); problemRange = nil }
-        else if !risks.isEmpty { confirm(risks.joined(separator: " "), all) }
-        else if page.isOnce, !isDraft { confirm("It has been run already, and it changes something each time.", all) }
-        else { perform(all) }
+        else if !risks.isEmpty { confirm(risks.joined(separator: " "), read) }
+        else if page.isOnce, !isDraft { confirm("It has been run already, and it changes something each time.", read) }
+        else { perform(all, instead: read.map(\.instead)) }
     }
     /// Why this can't be run here at all.
     private func refused(_ all: [SQLStatement]) -> String? {
@@ -912,7 +1044,9 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         return s.purpose == .changes ? readOnly : "On \(name), each statement stands on its own and can only read."
     }
     private var readOnly: String { "\(name) is read-only here." }
-    private func confirm(_ why: String, _ all: [SQLStatement]) { model.ask("Run this on “\(name)”?", why, "Run", true) { [weak self] in if $0 { self?.perform(all) } } }
+    private func confirm(_ why: String, _ all: [Waiting.Reading.Typed]) { model.ask("Run this on “\(name)”?", why, "Run", true) { [weak self] in if $0 { self?.perform(all.map(\.statement), instead: all.map(\.instead)) } } }
+    /// When a statement among what waits had been run, and the line began to show the rest. A second Return right after it was meant for the first one.
+    @ObservationIgnored private var restAt = Date.distantPast
 
     /// psql's short commands, as far as there is something to see for them here.
     private func runShort(_ text: String) {
@@ -924,9 +1058,9 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         } else { problem = Problem(text: "That is a command of psql. It works in the terminal.") }
     }
 
-    /// `isAgain`: it wasn't typed just now, so it isn't remembered either.
-    private func perform(_ all: [SQLStatement], isAgain: Bool = false) {
-        let text = isAgain ? all.map(\.text).joined(separator: ";\n") : line, from = page, isInstead = !isAgain && isAboutChanges
+    /// `isAgain`: it wasn't typed just now, so it isn't remembered either. `instead`: what waits in place of each of them.
+    private func perform(_ all: [SQLStatement], instead: [RowChange?] = [], isAgain: Bool = false) {
+        let isPart = !isAgain && isAboutChanges, text = isAgain || isPart ? all.map(\.text).joined(separator: ";\n") : line, from = page
         guard !underway.contains(text) else { return }
         if !isAgain { remember(text) }
         begin(changing: all.contains { $0.purpose != .reads } ? text : nil) { [self] (job: Job) async throws(Problem) in
@@ -934,14 +1068,14 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             if catalog == nil { try await learn(); Task { await learnColumns() } }; if phase != .open { phase = .open }
             if all.count == 1, let look = try await look(all[0]) {
                 // With a mistake in it, it is run as it was typed. Then the server says where exactly it is.
-                do throws(Problem) { try await show(look, job, isTyped: true); return } catch { guard error.code.hasPrefix("42") else { throw error } }
+                do throws(Problem) { try await show(look, job, isTyped: true) { _ in if isPart { showLine(aboutChanges: true, isForced: sql == job.line) } }; return } catch { guard error.code.hasPrefix("42") else { throw error } }
             }
-            var done: [(s: SQLStatement, command: String)] = [], said: [String] = [], result: Page?
-            for s in all {
+            var done: [(s: SQLStatement, command: String, instead: RowChange?)] = [], said: [String] = [], result: Page?
+            for (i, s) in all.enumerated() {
                 do throws(Problem) {
                     if job.isStopped { throw .stopped }
                     let (a, isChange) = try await send(s, text, job)
-                    said += a.notes; if isChange { done.append((s, a.command)); if !s.leavesDataAlone { changes += 1 } }
+                    said += a.notes; if isChange { done.append((s, a.command, instead.indices.contains(i) ? instead[i] : nil)); if !s.leavesDataAlone { changes += 1 } }
                     guard !a.columns.isEmpty else { continue }
                     let p = Page(s.text); p.columns = columns(a.columns); p.rows = a.rows; p.hasMore = a.hasMore; p.seconds = a.seconds; p.isOnce = isChange; p.single = Set(a.columns.map(\.table).filter { id in catalog?[id].map { s.hasOnce($0.name) } == true }); p.total = a.hasMore ? nil : .exact(a.rows.count); p.version = 1; p.readAt = changes; result = p
                 } catch {
@@ -951,14 +1085,21 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                     if s.isCommit, !p.isLost { p.hint = [p.hint, "Nothing of this transaction was kept."].compactMap(\.self).joined(separator: " ") }
                     if p.wasStopped, !p.isLost, job.changing != nil { p = Problem(text: "Stopped." + (done.isEmpty && (s.isAllOrNothing || !p.wasSent) ? " Nothing was changed." : "")) }
                     if !kept.isEmpty { p.hint = [p.hint, "Everything before it was done" + (before.isEmpty ? "." : ": \(before).")].compactMap(\.self).joined(separator: " ") }
-                    if isInstead { replace(by: kept.map(\.s)) }; failed(p, at: isAgain ? nil : place(error, in: s), job)
+                    var at: SQLStatement? = isAgain ? nil : s
+                    if isPart, !kept.isEmpty {
+                        // What has been done isn't done again when the mistake is put right.
+                        list.forget(kept.compactMap(\.instead))
+                        if sql == job.line { var left = SQLText(sql).statements; for k in kept { if let i = left.firstIndex(where: { same($0.text, k.s.text) }) { left.remove(at: i) } }; sql = left.map(\.text).joined(separator: ";\n"); at = SQLText(sql).statements.first { same($0.text, s.text) } }
+                        showLine(aboutChanges: true)
+                    }
+                    failed(p, at: at.flatMap { place(error, in: $0) }, job)
                     // What an open transaction has changed is on screen, and hasn't been kept.
                     if p.isLost || s.isCommit { changes += 1 }
                     if !done.isEmpty || p.isLost || s.isCommit { _ = await refresh(done.map(\.s), job) }
                     return
                 }
             }
-            if isInstead { replace(by: done.map(\.s)) }
+            if isPart { let isSaid = sql == job.line; list.forget(done.compactMap(\.instead)); showLine(aboutChanges: true, isForced: isSaid); if isSaid { restAt = Date() } }
             guard isCurrent(job) || !done.isEmpty else { return }
             // Someone can have gone elsewhere meanwhile, or have written something new.
             if isCurrent(job), page === from { if let result { enter(result, job, isTyped: true); Task { await decorate(result) } } else if !isAgain, line == text { showLine(aboutChanges: false, isForced: true) } }
@@ -966,9 +1107,6 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             if !done.isEmpty, let why = await refresh(done.map(\.s), job) { remark = Remark(text: (remark?.text ?? "Done") + ". The rows here couldn’t be loaded again: \(why)") }
         }
     }
-
-    /// Whoever has written a change differently in the line, and run that, doesn't want the other one any more. Everything else goes on waiting.
-    private func replace(by all: [SQLStatement]) { list.drop(list.replaced(by: all.map(\.text))); showLine(aboutChanges: isAboutChanges) }
 
     /// The statement as a page of a table, when it is exactly that.
     private func look(_ s: SQLStatement) async throws(Problem) -> Look? {
@@ -1034,10 +1172,10 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     }
 
     /// "UPDATE 3" and the like in words, added up where it is the same: "3 rows changed, 2 rows added".
-    private static func words(_ all: [(s: SQLStatement, command: String)]) -> String {
+    private static func words(_ all: [(s: SQLStatement, command: String, instead: RowChange?)]) -> String {
         var parts: [(what: String, rows: Int?)] = []
         func add(_ what: String, _ rows: Int? = nil) { if let i = parts.firstIndex(where: { $0.what == what }) { if let rows { parts[i].rows! += rows } } else { parts.append((what, rows)) } }
-        for (s, command) in all {
+        for (s, command, _) in all {
             let w = command.split(separator: " "), n = w.last.flatMap { Int($0) } ?? 0
             switch w.first {
             case "UPDATE"?, "MERGE"?: add("changed", n)
