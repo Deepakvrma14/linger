@@ -63,6 +63,17 @@ extension Windows {
             r.window.setContentSize(NSSize(width: 560, height: 420)); await r.pause(0.3); #expect(top.contains("nightly checks") && top.contains("Disk busy"), "\(top)")
             r.window.setContentSize(NSSize(width: 1180, height: 740)); await r.pause(0.3); #expect(top.contains("fix/login-path") && top.contains("shop-gateway") && top.contains("keeps the disk busy"), "\(top)")
         }
+        /// Whole names or nothing. Half a name and a lonely sign only look untidy.
+        @Test func whatDoesntFitIsLeftOutAsAWhole() async {
+            defer { r.end() }; r.model.pulses.every = 60; r.model.pulses.stop(); r.model.rename(far, to: "nightly checks"); r.model.change(far) { $0.folder = "/home/me/services/shop-gateway"; $0.branch = "fix/login-path" }
+            for width in stride(from: 1000.0, through: 560, by: -40) {
+                r.window.setContentSize(NSSize(width: width, height: 420)); await r.pause(0.15); let words = r.words(in: r.main.topLineView).flatMap { $0.split(separator: " ").map(String.init) }
+                #expect(words.contains("nightly") && words.contains("checks"), "\(width): \(words)")
+                for w in words where w.contains("/") && !w.contains("fix") && !w.contains("path") { #expect(["/home/me/services/shop-gateway", "/me/services/shop-gateway", "/services/shop-gateway", "/shop-gateway"].contains { w.hasSuffix($0) && w.dropLast($0.count).allSatisfy { ".…".contains($0) } }, "\(width): \(words)") }
+                // The sign of a branch reads like a Y.
+                #expect(!words.contains { $0.hasPrefix("Y") } || words.contains { $0.contains("fix/") }, "\(width): \(words)")
+            }
+        }
         @Test func neverMakesAConnectionOfItsOwn() { defer { r.end() }; let a = r.model.machines.listenArguments(r.record(far), "x"); #expect(a.firstIndex(of: "ControlMaster=no")! < a.firstIndex(of: "ControlMaster=auto")! && a.contains("ProxyCommand=false") && a.last == "x" && a.contains("BatchMode=yes"), "\(a)") }
     }
 }

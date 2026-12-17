@@ -51,3 +51,8 @@ public func shortPath(_ path: String, home: String) -> String {
     if path == home { return "~" }
     return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
 }
+/// The same path with ever less in front of it, for where there is little room. Every name stays whole.
+public func shorterPaths(_ path: String) -> [String] {
+    let names = path.split(separator: "/")
+    return [path] + names.indices.dropFirst().map { "…/" + names[$0...].joined(separator: "/") }
+}

@@ -25,5 +25,6 @@ import Testing
         #expect(shortPath("/Users/me/Code/shop", home: "/Users/me") == "~/Code/shop")
         #expect(shortPath("/Users/me", home: "/Users/me") == "~")
         #expect(shortPath("/Users/me2/x", home: "/Users/me") == "/Users/me2/x")
+        #expect(shorterPaths("~/Code/shop/server") == ["~/Code/shop/server", "…/Code/shop/server", "…/shop/server", "…/server"] && shorterPaths("/srv/app") == ["/srv/app", "…/app"] && shorterPaths("~") == ["~"] && shorterPaths("/") == ["/"])
     }
 }

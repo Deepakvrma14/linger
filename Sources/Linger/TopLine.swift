@@ -58,9 +58,9 @@ private struct Calm: View {
                     .onTapGesture(count: 2) { model.startRenaming(record.id) }
             }
             .layoutPriority(2)
-            if isTight {} else if let folder = record.folder { Text(shortPath(folder, home: record.place == .mac ? model.home : record.remoteHome ?? "")).lineLimit(1).truncationMode(.head).layoutPriority(1) }
+            if isTight {} else if let folder = record.folder { Fitting(shorterPaths(shortPath(folder, home: record.place == .mac ? model.home : record.remoteHome ?? ""))) { Text($0) }.layoutPriority(1) }
             else if record.place != .mac, !record.wasConnected { Text("connecting…") }
-            if !isTight, let branch = record.branch { HStack(spacing: 4) { Image(systemName: "arrow.triangle.branch").font(.system(size: 10)); Text(branch).lineLimit(1).truncationMode(.middle) } }
+            if !isTight, let branch = record.branch { Fitting([CGFloat?.none, 88]) { width in HStack(spacing: 4) { Image(systemName: "arrow.triangle.branch").font(.system(size: 10)); Text(branch).lineLimit(1).truncationMode(.middle).frame(maxWidth: width) } } }
             if record.place != .mac, record.place.isCareful || !isTight && record.place.title != model.name(record) { Text(record.place.title).fontWeight(record.place.isCareful ? .semibold : nil).foregroundStyle(record.place.isCareful ? theme.error.color : theme.muted.color).lineLimit(1).layoutPriority(1.5) }
             if !record.linedUp.isEmpty { Button { model.compose(for: record.id) } label: { HStack(spacing: 4) { Image(systemName: "clock").font(.system(size: 10)); Text(record.linedUp.count == 1 ? "1 message lined up" : "\(record.linedUp.count) messages lined up") } }.buttonStyle(.plain).help("See or change them (⌘L)") }
             Spacer(minLength: 8)
@@ -76,6 +76,13 @@ private struct Calm: View {
         .padding(.leading, 14).padding(.trailing, 8)
     }
     private func hint(_ words: String) -> some View { HStack(spacing: 5) { Image(systemName: "hourglass").font(.system(size: 10.5)); if !words.isEmpty { Text(words).lineLimit(1) } }.fixedSize().contentShape(Rectangle()) }
+}
+
+/// The first of these for which there is room, or nothing. What is cut off at any place only looks untidy.
+private struct Fitting<Choice: Hashable, Content: View>: View {
+    let choices: [Choice], content: (Choice) -> Content
+    init(_ choices: [Choice], @ViewBuilder content: @escaping (Choice) -> Content) { self.choices = choices; self.content = content }
+    var body: some View { ViewThatFits(in: .horizontal) { ForEach(choices, id: \.self) { content($0).lineLimit(1).fixedSize() }; SwiftUI.Color.clear.frame(width: 0, height: 1) } }
 }
 
 /// Which database this is. One that needs care is red, and says whether it can be changed.
