@@ -71,6 +71,16 @@ extension Windows.BrowserTests {
         #expect(person(name, id, "plan") == "pro" && person(name, id) != "Mine" && b.unsaved == 1 && b.sql == "update users set name = 'Mine' where id = \(id)" && b.remark?.text == "1 row changed", "the name is \(person(name, id)), \(b.unsaved) unsaved, \(b.sql), \(said(b))")
     }
 
+    /// What waits is written back in the line to what it was. Then nothing waits any more, and nothing is sent.
+    @Test func whatIsWrittenBackDoesntWait() async {
+        let name = own(), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "users"); let id = rowID(b), old = person(name, id), page = b.sql
+        change(b, 0, "name", "Mine"); b.sql = "update users set name = '\(old)' where id = \(id)"; #expect(b.unsaved == 1); b.save(); await settled(r, b)
+        #expect(b.unsaved == 0 && b.waiting.isEmpty && b.changed.isEmpty && b.remark?.text == "It is like that already." && b.remark?.button == nil && b.problem == nil && b.sql == page && column(b, "name")[0] == old, "\(b.unsaved) unsaved, \(b.sql), \(said(b))")
+        // One of two, with Return.
+        change(b, 0, "name", "Mine"); change(b, 1, "name", "Too"); let both = b.sql; b.sql = both.replacingOccurrences(of: "'Mine'", with: "'\(old)'"); b.run(); await settled(r, b)
+        #expect(b.unsaved == 0 && person(name, id) == old && person(name, rowID(b, 1)) == "Too" && b.remark?.text == "1 row changed", "\(both) → \(b.unsaved) unsaved, \(said(b))")
+    }
+
     /// Someone makes another row of it in the line. What waits isn't what they mean then, and the other one isn't what waits.
     @Test func commandSSavesNothingThatTheLineDoesntSay() async {
         let name = own("insert into empty values (1, 'a'), (2, 'b'), (3, 'c')"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "empty"); func left() -> String { sql(name, "select string_agg(id::text, ' ' order by id) from empty") }
@@ -448,7 +458,10 @@ extension Windows.BrowserTests {
         await go(r, b, "words"); let names = b.page.columns.compactMap { $0.column?.name }.filter { $0 != "id" }, row = at(b, "1"); #expect(names.count > 400); for n in names { change(b, row, n, "v_" + n) }; #expect(b.unsaved == names.count); b.save(); await settled(r, b); #expect(b.unsaved == 0 && b.problem == nil, "\(said(b))")
         #expect(sql(name, "select count(*) from words w, jsonb_each_text(to_jsonb(w)) e where w.id = 1 and e.value = 'v_' || e.key") == "\(names.count)")
         b.act(); await settled(r, b); #expect(sql(name, "select count(*) from words w, jsonb_each_text(to_jsonb(w)) e where w.id = 1 and e.value is null") == "\(names.count)", "\(said(b))")
-        await go(r, b, "select"); for n in ["order", "Group By", "a\"b"] { change(b, 0, n, "new") }; b.duplicateRow(0); b.deleteRows(0...0); b.save(); await settled(r, b); #expect(sql(name, "select count(*) from \"select\"") == "0" || b.problem != nil, "\(said(b))")
+        await go(r, b, "select"); for n in ["order", "Group By", "a\"b"] { change(b, 0, n, "new") }; b.duplicateRow(0); b.deleteRows(0...0); func rows() -> String { sql(name, "select string_agg(concat_ws(' ', \"from\", \"order\", \"Group By\", \"a\"\"b\"), ', ') from \"select\"") }
+        // Nothing gives the copy a key of its own, so that has to be written there.
+        b.save(); await settled(r, b); #expect(rows() == "1 a b c" && b.problem?.text == "null value in column \"from\" of relation \"select\" violates not-null constraint" && b.problem?.hint == "Nothing has been saved.", "\(b.sql), \(said(b)), \(rows())")
+        b.sql = b.sql.replacingOccurrences(of: "(\"order\"", with: "(\"from\", \"order\"").replacingOccurrences(of: "values (", with: "values (2, "); b.save(); await settled(r, b); #expect(rows() == "2 new new new" && b.unsaved == 0 && b.problem == nil, "\(b.sql), \(said(b)), \(rows())")
     }
     /// A value of every kind, changed and put back, is what it was.
     @Test func everyKindOfValueIsPutBackAsItWas() async {

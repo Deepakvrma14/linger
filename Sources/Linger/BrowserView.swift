@@ -5,8 +5,8 @@ import SwiftUI
 /// A database in the window: the line with the statement, what is said about it, and the rows.
 @MainActor final class BrowserView: NSView {
     let model: Model, grid: GridView, field: SQLField
-    private let steps: NSHostingView<AnyView>, more: NSHostingView<AnyView>, message: NSHostingView<AnyView>, cover: NSHostingView<AnyView>, empty: NSHostingView<AnyView>
-    let tools: NSHostingView<AnyView>, details: NSHostingView<AnyView>, bar: NSHostingView<AnyView>
+    private let steps: NSHostingView<AnyView>, more: NSHostingView<AnyView>, cover: NSHostingView<AnyView>, empty: NSHostingView<AnyView>
+    let message: NSHostingView<AnyView>, tools: NSHostingView<AnyView>, details: NSHostingView<AnyView>, bar: NSHostingView<AnyView>
     private let state = ToolState(), edge = NSView()
     private(set) var browser: Browser?
     private var watch: Watch?
@@ -160,33 +160,47 @@ struct MessageLine: View {
     let browser: Browser
     @Environment(\.theme) private var theme
 
+    private static let size = 12.5, line = 15.0, gap = 2.0, buttons = 29.0
+    /// What the server has to say can be very long. A question is always there as a whole, because doing the same once more is a yes to all of it.
+    private static func parts(_ p: Browser.Problem) -> [(text: String, most: Int?, isMain: Bool)] {
+        let isAsked = p.question != nil
+        return [(p.text, isAsked ? nil : 5, true)] + [p.detail, p.hint].compactMap(\.self).map { ($0, isAsked ? nil : 3, false) }
+    }
     static func height(_ b: Browser, width: Double) -> Double {
-        if let p = b.problem { let lines = [(p.text, 5), (p.detail, 3), (p.hint, 3)].reduce(0) { n, s in n + (s.0.map { min(s.1, Int(Double($0.count) * 6.6 / max(200, width - 60)) + 1) } ?? 0) }; return Double(lines) * 17 + 13 }
-        return b.saving != nil || b.isInTransaction || b.isTransactionBroken ? 30 : 0
+        guard let p = b.problem else { return b.saving != nil || b.isInTransaction || b.isTransactionBroken ? 30 : 0 }
+        let all = parts(p), n = all.reduce(0) { $0 + min($1.most ?? .max, lines(of: $1.text, width: max(120, width - 64))) }
+        return Double(n) * line + Double(all.count) * gap + 13 + (b.isInTransaction || b.isTransactionBroken ? buttons : 0)
+    }
+    private static func lines(of s: String, width: Double) -> Int {
+        let all = NSAttributedString(string: String(s.prefix(2000)), attributes: [.font: NSFont.systemFont(ofSize: size)])
+        return max(1, Int((all.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).height / line).rounded()))
     }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let p = browser.problem {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(theme.error.color)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(p.text).foregroundStyle(theme.text.color).lineLimit(5)
-                    if let d = p.detail { Text(d).foregroundStyle(theme.muted.color).lineLimit(3) }
-                    if let h = p.hint { Text(h).foregroundStyle(theme.muted.color).lineLimit(3) }
+                VStack(alignment: .leading, spacing: Self.gap) {
+                    Group { ForEach(Array(Self.parts(p).enumerated()), id: \.offset) { _, s in Text(s.text).foregroundStyle(s.isMain ? theme.text.color : theme.muted.color).lineLimit(s.most) } }.textSelection(.enabled)
+                    // Next to it, they would take its room.
+                    if browser.isInTransaction || browser.isTransactionBroken { HStack(spacing: 8) { transaction }.padding(.top, 3) }
                 }
-                .textSelection(.enabled)
             } else if let file = browser.saving {
                 ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 12, height: 12)
                 Text("Saving all rows to \(file)…").foregroundStyle(theme.text.color).lineLimit(1)
                 Button("Stop") { browser.stopSaving() }.buttonStyle(WordButton())
             } else if browser.isInTransaction { Text(browser.isTransactionBroken ? "Something in this transaction failed, so none of it can be kept." : "A transaction is open. Nobody else sees your changes yet.").foregroundStyle(theme.text.color).lineLimit(1) }
             Spacer(minLength: 8)
-            if browser.isInTransaction || browser.isTransactionBroken {
-                Button("Roll Back") { browser.endTransaction(keep: false) }.buttonStyle(WordButton())
-                if !browser.isTransactionBroken { Button("Commit") { browser.endTransaction(keep: true) }.buttonStyle(WordButton(weight: .strong)) }
-            }
+            if browser.problem == nil { transaction }
         }
-        .font(.system(size: 12.5)).padding(.leading, 16).padding(.trailing, 10)
+        .font(.system(size: Self.size)).padding(.leading, 16).padding(.trailing, 10)
+    }
+    @ViewBuilder private var transaction: some View {
+        if browser.isInTransaction || browser.isTransactionBroken {
+            Button("Roll Back") { browser.endTransaction(keep: false) }.buttonStyle(WordButton())
+            // Below a question, it would look like the answer.
+            if !browser.isTransactionBroken { Button("Commit") { browser.endTransaction(keep: true) }.buttonStyle(WordButton(weight: browser.isAsking ? .plain : .strong)) }
+        }
     }
 }
 
@@ -195,7 +209,7 @@ struct BottomBar: View {
     let browser: Browser, save: () -> Void
     @Environment(\.theme) private var theme
     var body: some View {
-        let n = browser.unsaved, places = browser.places, hidden = browser.hidden.count, isHere = browser.canTakeBack, more = n > 1
+        let n = browser.unsaved, places = browser.places, hidden = browser.hidden.count, isHere = browser.canTakeBack && !browser.isAsking && !browser.isDraft, more = n > 1
         HStack(spacing: 9) {
             if let r = browser.remark {
                 Image(systemName: r.isDone ? "checkmark" : "info.circle").font(.system(size: r.isDone ? 10 : 11.5, weight: r.isDone ? .bold : .regular)).foregroundStyle(r.isDone ? theme.done.color : theme.muted.color).frame(width: 11)

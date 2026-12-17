@@ -924,10 +924,11 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             // There is nothing left to change in those. Whatever else was in the way is asked about the next time.
             if !isBack { list.drop(gone) }
         case _ where !news.isEmpty:
-            // Only so much that someone can read it. The others are asked about after that.
-            var some: [Waiting.News] = [], n = 0; for x in news { if !some.isEmpty, n + x.now.count > 6 { break }; some.append(x); n += x.now.count }
+            // Only so much that someone can take it in. The others are asked about after that.
+            let place = at(news.map(\.change)); var some: [Waiting.News] = [], n = 0
+            for x in news { if !some.isEmpty, n + x.now.count > 6 || Self.words(some + [x], of: news.count, place).count > 260 { break }; some.append(x); n += x.now.count }
             c = some[0].change; spot = some[0].change.checked.first { some[0].now.keys.contains($0) }
-            p = Problem(text: Self.words(some, of: news.count, at(news.map(\.change))), hint: end, code: Problem.changed)
+            p = Problem(text: Self.words(some, of: news.count, place), hint: end, code: Problem.changed)
             guard !isBack else { break }
             let deletions = some.count { $0.change.kind == .gone }; question = Question(about: all, news: some)
             p.hint = end + (deletions == 0 ? (n == 1 ? " Save again to write yours over it, or press Esc to leave it." : " Save again to write yours over them, or press Esc to leave them.")

@@ -259,6 +259,31 @@ extension Windows {
         r.model.databases.add(); await r.pause(0.3); let form = r.words(in: r.window.contentView!).joined(separator: " "); #expect(form.contains("Add a database") && form.contains("Save and Open") && form.contains("Cancel"), "\(form)")
     }
 
+    /// Pressing ⌘S once more is the answer to a question, so all of it can be read, however small the window is.
+    @Test func aQuestionIsNeverCutOff() async {
+        defer { r.end() }; let own = LivePostgres.shopOfItsOwn(); _ = LivePostgres.psql(own, "create table bills (id int primary key, order_id bigint references orders on delete set null); insert into bills select i, i from generate_series(1, 50) i"); await start(["dev": own])
+        func plain(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        func look(_ what: String, _ more: [String] = []) async {
+            guard let p = b.problem, p.question != nil else { Issue.record("\(what): nothing has been asked, \(b.problem?.text ?? "")"); return }
+            for (width, height) in [(1180.0, 740.0), (740, 480), (560, 320)] {
+                r.window.setContentSize(NSSize(width: width, height: height)); await r.pause(0.3); let all = [p.text, p.detail, p.hint].compactMap(\.self).joined(separator: " "), words = r.words(in: v.message).joined(separator: " ")
+                // Here and there a letter isn't recognised, and a wide picture is read in pieces that overlap.
+                #expect(plain(words).count >= plain(all + more.joined()).count - 3, "\(what), \(Int(width)) wide. It says: \(all)\nand there can be read: \(words)"); for m in more { #expect(words.contains(m), "\(what), \(Int(width)) wide: \(words)") }
+            }
+            r.window.setContentSize(NSSize(width: 1180, height: 740)); await r.pause(0.1)
+        }
+        b.sort(by: "id", isDown: false); await settle(); for i in 1...7 { b.change(row: i, column: column("name"), to: "Zoë \(i)") }; b.change(row: 2, column: column("email"), to: "zoe@example.com"); b.deleteRows(9...9); _ = LivePostgres.psql(own, "update users set name = name || ' from the Support Team', email = 'new.' || email")
+        v.saveChanges(); await settle(); let n = b.problem?.question?.news.count ?? 0; #expect(n > 1 && n < 8 && b.problem!.text.count < 300, "only as many as someone can take in, \(n): \(b.problem?.text ?? "")"); await look("conflicts")
+        b.takeBack(); b.deleteRows(9...10); _ = LivePostgres.psql(own, "update users set name = name || ', Level 2'"); v.saveChanges(); await settle(); await look("deletions")
+        b.takeBack(); b.go(to: b.catalog!.find(schema: nil, name: "orders")!); await settle(); b.sort(by: "id", isDown: false); await settle(); b.change(row: 0, column: column("status"), to: "paid"); b.deleteRows(2...4); v.saveChanges(); await settle(); await look("what goes along")
+        // With a transaction open, its buttons are there as well.
+        b.takeBack(); b.sql = "begin"; b.run(); await settle(); #expect(b.isInTransaction); b.go(to: b.catalog!.find(schema: nil, name: "users")!); await settle(); b.sort(by: "id", isDown: false); await settle(); for i in 1...3 { b.change(row: i, column: column("name"), to: "Max \(i)") }; _ = LivePostgres.psql(own, "update users set name = name || '!'")
+        v.saveChanges(); await settle(); await look("in a transaction", ["Roll Back", "Commit"])
+        #expect(!r.words(in: v.bar).joined(separator: " ").contains("Esc"), "what Esc does now is said in the question: \(r.words(in: v.bar))"); b.takeBackLast(); await r.pause(0.1); #expect(b.unsaved == 0 && !b.isAsking); b.change(row: 1, column: column("age"), to: "7"); await r.pause(0.1); #expect(r.words(in: v.bar).joined(separator: " ").contains("Esc takes it back"), "\(r.words(in: v.bar))")
+        // What has been written in the line goes first.
+        b.sql = "select 1"; await r.pause(0.1); #expect(!r.words(in: v.bar).joined(separator: " ").contains("Esc"), "\(r.words(in: v.bar))"); b.takeBackLast(); await r.pause(0.1); #expect(b.unsaved == 1 && r.words(in: v.bar).joined(separator: " ").contains("Esc takes it back"), "\(r.words(in: v.bar))"); b.takeBack(); b.endTransaction(keep: false); await settle()
+    }
+
     // MARK: Changing several things
 
     @Test func goesFromCellToCellWhileChanging() async {
