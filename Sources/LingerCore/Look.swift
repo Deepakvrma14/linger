@@ -29,6 +29,17 @@ public enum Condition: Codable, Hashable, Sendable {
         }
     }
 
+    /// What someone means by a day: all of it. For a column that also holds the time, "until the 17th" ends with the 17th.
+    public static func meant(_ column: String, _ test: Test, _ value: String, _ facts: TableFacts?) -> [Condition] {
+        guard facts?[column]?.kind == .moment, value.count == 10, let next = dayAfter(value) else { return [.test(column, test, value)] }
+        switch test {
+        case .is: return [.test(column, .atLeast, value), .test(column, .less, next)]
+        case .more: return [.test(column, .atLeast, next)]
+        case .atMost: return [.test(column, .less, next)]
+        default: return [.test(column, test, value)]
+        }
+    }
+
     func sql(_ facts: TableFacts?) -> String {
         switch self {
         case .sql(let text): return SQLText(text).hasTopLevelOr ? "(\(text))" : text
@@ -65,6 +76,12 @@ public enum Condition: Codable, Hashable, Sendable {
     }
 }
 
+/// The day after the one a moment is in, as the server writes it.
+public func dayAfter(_ moment: String) -> String? {
+    let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "UTC"); f.dateFormat = "yyyy-MM-dd"
+    return f.date(from: String(moment.prefix(10))).map { f.string(from: $0.addingTimeInterval(86400)) }
+}
+
 /// What someone sees of a table: which rows, and in which order. The grid shows it, and the line above it is the same thing as SQL.
 public struct Look: Codable, Hashable, Sendable {
     public struct Order: Codable, Hashable, Sendable {
@@ -83,8 +100,13 @@ public struct Look: Codable, Hashable, Sendable {
 
     // MARK: To SQL
 
+    /// Inside a whole row, the server writes these two signs twice.
+    private static func searched(_ words: String, in t: Relation) -> String {
+        let written = words.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\"\"")
+        return "(\(sqlName(t.name)).*)::text ilike \(sqlText("%" + Condition.escaped(written) + "%"))"
+    }
     private func rows(_ t: Relation, _ facts: TableFacts?) -> String {
-        let all = conditions.map { $0.sql(facts) } + (search.isEmpty ? [] : ["(\(sqlName(t.name)).*)::text ilike \(sqlText("%" + Condition.escaped(search) + "%"))"])
+        let all = conditions.map { $0.sql(facts) } + (search.isEmpty ? [] : [Self.searched(search, in: t)])
         return "from \(t.sql)" + (all.isEmpty ? "" : " where " + all.joined(separator: " and "))
     }
     private static func sorted(_ order: [Order]) -> String { order.isEmpty ? "" : " order by " + order.map(\.sql).joined(separator: ", ") }
@@ -133,8 +155,10 @@ public struct Look: Codable, Hashable, Sendable {
     // MARK: From SQL
 
     /// Understands `select * from …` with conditions and an order. Anything else is a statement of its own, and that is fine.
-    public init?(reading s: SQLStatement, in catalog: Catalog) {
+    /// With `facts`, it only says yes when showing it runs what was typed: no column is left out because it isn't known, and nothing means a little more or less than before.
+    public init?(reading s: SQLStatement, in catalog: Catalog, _ facts: TableFacts? = nil) {
         let w = s.words; var i = 0
+        guard !w.contains(where: { $0.kind == .symbol && $0.value == ";" }) else { return nil }
         func isWord(_ text: String, at j: Int? = nil) -> Bool { let j = j ?? i; return w.indices.contains(j) && w[j].kind != .name && w[j].kind != .text && w[j].value == text }
         func take(_ text: String) -> Bool { if isWord(text) { i += 1; return true }; return false }
         func name() -> String? { guard w.indices.contains(i), w[i].isName else { return nil }; i += 1; return w[i - 1].value }
@@ -151,12 +175,16 @@ public struct Look: Codable, Hashable, Sendable {
             let first = i; var depth = 0
             while i < w.count { if isWord("(") { depth += 1 } else if isWord(")") { depth -= 1 } else if depth == 0, ["order", "limit", "group", "having", "union", "intersect", "except", "offset", "fetch", "for", "window"].contains(where: { isWord($0) }) { break }; i += 1 }
             guard i > first else { return nil }
-            for part in Self.parts(Array(w[first..<i])) { if let words = Self.search(part, t.name) { if search.isEmpty { search = words } else { conditions.append(.sql(s.text(of: part))) } } else { conditions.append(Self.test(part, t.name) ?? .sql(s.text(of: part))) } }
+            for part in Self.parts(Array(w[first..<i])) {
+                if search.isEmpty, let words = Self.search(part, t.name), Self.isSame(Self.searched(words, in: t), part) { search = words; continue }
+                let c = Self.test(part, t.name); if let facts, case .test(let name, _, _)? = c, facts[name] == nil { return nil }
+                conditions.append(c.flatMap { Self.isSame($0.sql(facts), part, t.name) ? $0 : nil } ?? .sql(s.text(of: part)))
+            }
         }
         if take("order") {
             guard take("by") else { return nil }
             repeat {
-                guard let column = name() else { return nil }
+                guard let column = name(), facts == nil || facts?[column] != nil else { return nil }
                 var o = Order(column); if take("desc") { o.isDown = true } else { _ = take("asc") }
                 if take("nulls") { guard take("last") else { return nil }; o.nullsLast = o.isDown }
                 order.append(o)
@@ -164,6 +192,14 @@ public struct Look: Codable, Hashable, Sendable {
         }
         if take("limit") { guard w.indices.contains(i), w[i].kind == .number, let n = Int(w[i].value) else { return nil }; limit = n; i += 1 }
         guard i == w.count else { return nil }
+    }
+
+    /// Whether something written here says exactly what was typed, apart from spaces and the name of the table in front.
+    private static func isSame(_ written: String, _ typed: [SQLToken], _ table: String? = nil) -> Bool {
+        func plain(_ t: [SQLToken]) -> [[String]] { t.map { t in t.kind == .text ? ["text", unquoted(t.value) ?? t.value] : ["", t.value == "!=" ? "<>" : t.value] } }
+        var typed = typed; if let table, typed.count > 2, typed[0].isName, typed[0].value == table, typed[1].value == "." { typed.removeFirst(2) }
+        while let inside = typed.withoutBrackets { typed = inside }
+        return plain(SQLText(written).tokens.filter { $0.kind != .space && $0.kind != .comment }) == plain(typed)
     }
 
     /// Cuts at each "and" that joins whole conditions. With an "or" among them, they belong together.
@@ -220,7 +256,7 @@ public struct Look: Codable, Hashable, Sendable {
 
     private static func search(_ p: [SQLToken], _ table: String) -> String? {
         guard p.count == 9, p[1].isName, p[1].value == table, [0, 2, 3, 4, 5, 6, 7].map({ p[$0].value }) == ["(", ".", "*", ")", "::", "text", "ilike"], let x = unquoted(p[8].value).flatMap(Condition.unescaped), x.isOpenAtStart, x.isOpenAtEnd, !x.text.isEmpty else { return nil }
-        return x.text
+        return x.text.replacingOccurrences(of: "\"\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
     }
 }
 

@@ -479,9 +479,10 @@ struct BrowserMemory: Codable, Equatable, Sendable {
 
     /// Writes the statement. It is run with Return, like everything else that changes something.
     func change(row: Int, column: Int, to value: String?) {
-        guard canChange(row: row, column: column), let (t, f, r) = target(row, column), let c = page.columns[column].column, r[c.name] ?? nil != value, let sql = f.change(c.name, of: r, to: value, in: t) else { return }
+        guard canChange(row: row, column: column), let (t, f, r) = target(row, column), let c = page.columns[column].column, var change = RowChange(t, f, row: r) else { return }
+        change.set(c.name, to: value); guard !change.isEmpty else { return }
         var after = r; after[c.name] = value
-        write(sql, reverse: f.change(c.name, of: after, to: r[c.name] ?? nil, in: t), Pending(row: row, column: column, value: value))
+        write(change.sql, reverse: change.reverse(stored: after)?.sql, Pending(row: row, column: column, value: value))
     }
     func deleteRow(_ row: Int) { if let (t, f, r) = target(row), let sql = f.delete(r, in: t) { write(sql, reverse: nil, Pending(row: row)) } }
     func duplicateRow(_ row: Int) {

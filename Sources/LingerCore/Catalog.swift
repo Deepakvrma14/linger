@@ -152,6 +152,8 @@ public struct Index: Codable, Equatable, Sendable {
     public var isUnique, isPrimary: Bool
     /// It covers only some rows.
     public var isPartial: Bool
+    /// Making it has worked. Otherwise it promises nothing.
+    public var isValid = true
     public var text: String
     public var bytes: Double
     public init(name: String, columns: [String], isUnique: Bool = false, isPrimary: Bool = false, isPartial: Bool = false, text: String, bytes: Double = 0) { self.name = name; self.columns = columns; self.isUnique = isUnique; self.isPrimary = isPrimary; self.isPartial = isPartial; self.text = text; self.bytes = bytes }
@@ -173,7 +175,7 @@ public struct TableFacts: Equatable, Sendable {
         struct C: Decodable { var number: Int, name: String, type: String, typeID: UInt32, isRequired: Bool, standard: String?, identity: String?, generated: String?, note: String?, distinct: Double?, common: [String?]? }
         struct K: Decodable { var kind: String, name: String, columns: [String?]?, table: UInt32?, target: [String?]?, text: String }
         struct R: Decodable { var name: String, table: UInt32, columns: [String], target: [String] }
-        struct I: Decodable { var name: String, columns: [String?]?, isUnique: Bool?, isPrimary: Bool?, isPartial: Bool?, text: String, bytes: Double? }
+        struct I: Decodable { var name: String, columns: [String?]?, isUnique: Bool?, isPrimary: Bool?, isPartial: Bool?, isValid: Bool?, text: String, bytes: Double? }
         var columns: [C]?, keys: [K]?, references: [R]?, indexes: [I]?
     }
 
@@ -189,7 +191,7 @@ public struct TableFacts: Equatable, Sendable {
         primaryKey = keys.first { $0.kind == "p" }?.columns?.compactMap(\.self) ?? []
         links = keys.filter { $0.kind == "f" }.compactMap { k in k.table.map { Link(name: k.name, columns: (k.columns ?? []).compactMap(\.self), table: $0, target: (k.target ?? []).compactMap(\.self)) } }
         references = (w.references ?? []).map { Link(name: $0.name, columns: $0.target, table: $0.table, target: $0.columns) }
-        indexes = (w.indexes ?? []).map { i in let names = i.columns ?? []; return Index(name: i.name, columns: names.contains { $0 == nil } ? [] : names.compactMap(\.self), isUnique: i.isUnique ?? false, isPrimary: i.isPrimary ?? false, isPartial: i.isPartial ?? false, text: i.text, bytes: i.bytes ?? 0) }
+        indexes = (w.indexes ?? []).map { i in let names = i.columns ?? []; var index = Index(name: i.name, columns: names.contains { $0 == nil } ? [] : names.compactMap(\.self), isUnique: i.isUnique ?? false, isPrimary: i.isPrimary ?? false, isPartial: i.isPartial ?? false, text: i.text, bytes: i.bytes ?? 0); index.isValid = i.isValid ?? true; return index }
         checks = keys.filter { $0.kind == "c" }.map(\.text)
     }
 
@@ -198,7 +200,7 @@ public struct TableFacts: Equatable, Sendable {
     public func link(of column: String) -> Link? { links.first { $0.columns == [column] } }
     public func isIndexed(_ column: String) -> Bool { primaryKey.first == column || indexes.contains { $0.columns.first == column && !$0.isPartial } }
     /// The columns that tell one row from all others.
-    public var identity: [String] { !primaryKey.isEmpty ? primaryKey : indexes.first { i in i.isUnique && !i.isPartial && !i.columns.isEmpty && i.columns.allSatisfy { self[$0]?.isRequired == true } }?.columns ?? [] }
+    public var identity: [String] { !primaryKey.isEmpty ? primaryKey : indexes.first { i in i.isUnique && i.isValid && !i.isPartial && !i.columns.isEmpty && i.columns.allSatisfy { self[$0]?.isRequired == true } }?.columns ?? [] }
 
     public static func query(_ table: UInt32) -> String {
         func names(_ numbers: String, of table: String) -> String { "(select json_agg(a.attname order by k.n) from unnest(\(numbers)) with ordinality k(number, n) left join pg_attribute a on a.attrelid = \(table) and a.attnum = k.number)" }
@@ -213,7 +215,7 @@ public struct TableFacts: Equatable, Sendable {
           from pg_constraint c where c.conrelid = \(table) and c.contype in ('p', 'u', 'f', 'c')),
         'references', (select json_agg(json_build_object('name', c.conname, 'table', c.conrelid::bigint, 'columns', \(names("c.conkey", of: "c.conrelid")), 'target', \(names("c.confkey", of: "c.confrelid"))) order by c.conrelid::regclass::text, c.conname)
           from pg_constraint c join pg_class t on t.oid = c.conrelid where c.confrelid = \(table) and c.contype = 'f' and not t.relispartition),
-        'indexes', (select json_agg(json_build_object('name', t.relname, 'columns', \(names("i.indkey::int2[]", of: "i.indrelid")), 'isUnique', i.indisunique, 'isPrimary', i.indisprimary, 'isPartial', i.indpred is not null, 'text', pg_get_indexdef(i.indexrelid), 'bytes', t.relpages::bigint * current_setting('block_size')::bigint) order by i.indisprimary desc, t.relname)
+        'indexes', (select json_agg(json_build_object('name', t.relname, 'columns', \(names("i.indkey::int2[]", of: "i.indrelid")), 'isUnique', i.indisunique, 'isPrimary', i.indisprimary, 'isPartial', i.indpred is not null, 'isValid', i.indisvalid, 'text', pg_get_indexdef(i.indexrelid), 'bytes', t.relpages::bigint * current_setting('block_size')::bigint) order by i.indisprimary desc, t.relname)
           from pg_index i join pg_class t on t.oid = i.indexrelid where i.indrelid = \(table)))
         """
     }
@@ -224,9 +226,10 @@ public struct TableFacts: Equatable, Sendable {
     func written(_ value: String?, for name: String) -> String {
         guard let value else { return "null" }
         switch self[name]?.kind {
-        case .number?: return isNumber(value) ? value : value.isEmpty ? "null" : sqlText(value)
+        // Without quotes, 0.1 is more exact than such a column can be, and so never the same.
+        case .number?: return value.isEmpty ? "null" : isNumber(value) && self[name]?.type != "real" ? value : sqlText(value)
         case .flag?: return ["t", "true"].contains(value.lowercased()) ? "true" : ["f", "false"].contains(value.lowercased()) ? "false" : value.isEmpty ? "null" : sqlText(value)
-        case .moment?, .day?, .time?, .uuid?, .json?, .choice?, .list?, .other?: return value.isEmpty ? "null" : sqlText(value)
+        case .moment?, .day?, .time?, .uuid?, .json?, .choice?, .list?: return value.isEmpty ? "null" : sqlText(value)
         default: return sqlText(value)
         }
     }
@@ -239,7 +242,6 @@ public struct TableFacts: Equatable, Sendable {
         for n in names { guard case let value?? = row[n] else { return nil }; parts.append("\(sqlName(n)) = \(written(value, for: n))") }
         return parts.joined(separator: " and ")
     }
-    public func change(_ column: String, of row: [String: String?], to value: String?, in table: Relation) -> String? { key(of: row).map { "update \(table.sql) set \(sqlName(column)) = \(written(value, for: column)) where \($0)" } }
     public func delete(_ row: [String: String?], in table: Relation) -> String? { key(of: row).map { "delete from \(table.sql) where \($0)" } }
     public func insert(_ row: [String: String?], in table: Relation, without: Set<String> = []) -> String {
         let names = columns.filter { row.keys.contains($0.name) && !$0.isGenerated && !without.contains($0.name) }.map(\.name)

@@ -32,6 +32,20 @@ private func one(_ text: String) -> SQLStatement { SQLText(text).statements[0] }
         for s in ["commit", "end", "rollback", "abort", "commit and chain"] { #expect(one(s).purpose == .ends, "\(s)") }
         for s in ["savepoint a", "release a", "rollback to a", "rollback transaction to savepoint a", "set x = 1", "reset all"] { #expect(one(s).purpose == .session, "\(s)") }
         #expect(one("explain (analyze false) delete from t").purpose == .reads, "nothing is run then")
+        for s in ["copy t to stdout", "copy (select 1) to stdout (format csv)", "copy (select * from t where a = 'to') to stdout"] { #expect(one(s).purpose == .reads, "\(s)") }
+        for s in ["copy t from stdin", "copy t to '/tmp/x'", "copy (select stdout from t) to program 'sh'", "copy t (stdout) from '/tmp/x'"] { #expect(one(s).purpose == .changes, "\(s)") }
+    }
+    @Test func knowsWhatIsAboutATransaction() {
+        for s in ["begin", "start transaction", "commit", "end", "abort", "rollback", "rollback to a", "savepoint a", "release a", "prepare transaction 'x'", "commit prepared 'x'"] { #expect(one(s).isAboutTransaction, "\(s)") }
+        for s in ["select 1", "prepare a as select 1", "set x = 1", "update t set a = 1 where b", "start_it()"] { #expect(!one(s).isAboutTransaction, "\(s)") }
+    }
+    @Test func knowsWhatLastsAsLongAsTheConnection() {
+        for s in ["set search_path to x", "set role me", "set session x = 1", "set time zone 'utc'", "reset x", "prepare a as select 1", "listen x", "create temp table t ()", "create local temporary table t as select 1", "create temporary view v as select 1", "select * into temp x from t", "select set_config('a', 'b', false)", "select pg_advisory_lock(1)", "select pg_catalog.set_config('a', 'b', false)", "load 'x'"] { #expect(one(s).lastsWithConnection, "\(s)") }
+        for s in ["set local x = 1", "set transaction read only", "set constraints all deferred", "select 1", "create table temp_x ()", "select 'set_config'", "update t set temp = 1 where a", "prepare transaction 'x'", "begin"] { #expect(!one(s).lastsWithConnection, "\(s)") }
+    }
+    @Test func keepsSecretsToItself() {
+        for s in ["alter user me password 'x'", "update users set password_hash = crypt('x', gen_salt('bf')) where id = 1", "create user a with encrypted password 'x'", "select * from users where api_token = 'abcdef1234'", "update keys set secret='abcdefgh' where id = 1", "select dblink_connect('postgres://me:x@host/db')", "select dblink('host=x password=y', 'select 1')", "insert into s (access_key, b) values ('AKIAIOSFODNN7EXAMPLE', 1)", "select set_config('app.jwt_secret', 'abcdefgh', false)"] { #expect(holdsSecret(s), "\(s)") }
+        for s in ["select * from users where id = 1", "select token_count from usage where day = '2026-01-01'", "select secret is null from keys", "select * from tokens order by id", "select * from tokens where kind = 'web'", "select count(*) from users where name = 'Secretary'"] { #expect(!holdsSecret(s), "\(s)") }
     }
     @Test func warnsBeforeSomethingThatHurts() {
         #expect(one("delete from users").risk == "This deletes every row in users." && one("delete from only \"My T\" u").risk == "This deletes every row in My T.")

@@ -141,13 +141,30 @@ public struct SQLStatement: Sendable {
         case "select", "values", "table", "with": return !verbs.isEmpty || hasInto ? .changes : .reads
         case "show": return .reads
         case "explain": return runsWhatItExplains && (explained?.purpose ?? .changes) != .reads ? .changes : .reads
-        case "copy": return words.contains { $0.value == "stdout" } ? .reads : .changes
+        case "copy": return sendsHere ? .reads : .changes
         case "begin": return .begins
         case "start": return .begins
         case "commit", "end", "abort": return .ends
         case "rollback": return words.contains { $0.kind != .name && $0.value == "to" } ? .session : .ends
         case "savepoint", "release", "set", "reset", "discard", "listen", "unlisten", "deallocate": return .session
         default: return .changes
+        }
+    }
+
+    /// `copy … to stdout`. It can also go to a file on the server, or to a program there.
+    private var sendsHere: Bool { var depth = 0; for i in words.indices { if value(i) == "(" { depth += 1 } else if value(i) == ")" { depth -= 1 } else if depth == 0, value(i) == "to" { return value(i + 1) == "stdout" } }; return false }
+
+    /// It begins one, ends one or marks a place in it, so nothing can be put around it.
+    public var isAboutTransaction: Bool { ["begin", "start", "commit", "end", "abort", "rollback", "savepoint", "release"].contains(value(0)) || value(0) == "prepare" && value(1) == "transaction" }
+
+    /// What it does is there as long as the connection is, and only in this one: a setting, or a table for a while.
+    public var lastsWithConnection: Bool {
+        switch value(0) {
+        case "set": return !["local", "transaction", "constraints"].contains(value(1))
+        case "reset", "discard", "listen", "unlisten", "deallocate", "load": return true
+        case "prepare": return value(1) != "transaction"
+        case "create": return words.prefix(3).contains { $0.kind == .word && ["temp", "temporary"].contains($0.value) }
+        default: return words.indices.contains { i in ["set_config", "pg_advisory_lock", "pg_try_advisory_lock"].contains(value(i)) && value(i + 1) == "(" || value(i) == "into" && ["temp", "temporary"].contains(value(i + 1)) }
         }
     }
 
@@ -246,4 +263,16 @@ public func unquoted(_ written: String) -> String? {
         return out
     default: return written.contains("'") || written.contains("\"") ? nil : written.lowercased()
     }
+}
+
+// MARK: Secrets
+
+/// Whether a statement has a password or a key in it, so that it isn't written down anywhere.
+public func holdsSecret(_ text: String) -> Bool {
+    if text.range(of: #"(?i)passw|crypt\s*\(|postgres(ql)?://"#, options: .regularExpression) != nil { return true }
+    let t = SQLText(text).tokens.filter { $0.kind != .space && $0.kind != .comment }
+    func isLong(_ i: Int) -> Bool { t.indices.contains(i) && t[i].kind == .text && (unquoted(t[i].value) ?? t[i].value).count >= 8 }
+    func isSecret(_ i: Int) -> Bool { t[i].value.range(of: #"(?i)secret|token|jwt|(api|access|private)_?key"#, options: .regularExpression) != nil }
+    if t.first?.value == "insert", let end = t.firstIndex(where: { $0.value == "values" || $0.value == "select" }), t.indices.contains(where: isLong) { return t.indices.prefix(end).dropFirst(3).contains(where: isSecret) }
+    return t.indices.contains { i in isSecret(i) && t.indices.contains(i + 1) && ["=", "to", ",", ":=", "=>"].contains(t[i + 1].value) && isLong(i + 2) }
 }

@@ -6,11 +6,11 @@ private func table(_ id: UInt32, _ name: String, schema: String = "public", rows
 private let users = table(1, "users"), orders = table(2, "orders"), order = table(3, "order"), audit = table(4, "log", schema: "audit", isVisible: false), big = table(5, "events", rows: 5_000_000), view = table(6, "people", kind: .view)
 private let catalog = Catalog(version: 160004, relations: [users, orders, order, audit, big, view])
 private func column(_ name: String, _ type: String, required: Bool = false) -> Column { Column(number: 1, name: name, type: type, kind: ValueKind(type: type), isRequired: required) }
-private let facts = TableFacts(columns: [column("id", "bigint", required: true), column("email", "text", required: true), column("status", "character varying(20)"), column("age", "integer"), column("created_at", "timestamp with time zone"), column("isActive", "boolean"), column("data", "jsonb"), column("ref", "uuid")], primaryKey: ["id"])
+private let facts = TableFacts(columns: [column("id", "bigint", required: true), column("email", "text", required: true), column("status", "character varying(20)"), column("age", "integer"), column("created_at", "timestamp with time zone"), column("isActive", "boolean"), column("data", "jsonb"), column("ref", "uuid"), column("d", "integer"), column("weight", "real"), column("path", "ltree")], primaryKey: ["id"])
 
 private func look(_ conditions: [Condition] = [], search: String = "", order: [Look.Order] = [], limit: Int? = nil, of t: Relation = users) -> Look { Look(table: t.tableName, conditions: conditions, search: search, order: order, limit: limit) }
 private func sql(_ l: Look) -> String { l.sql(in: catalog, facts)! }
-private func read(_ text: String) -> Look? { SQLText(text).statements.first.flatMap { Look(reading: $0, in: catalog) } }
+private func read(_ text: String) -> Look? { SQLText(text).statements.first.flatMap { Look(reading: $0, in: catalog, facts) } }
 
 @Suite struct LookTests {
     @Test func writesWhatIsLookedAt() {
@@ -18,14 +18,14 @@ private func read(_ text: String) -> Look? { SQLText(text).statements.first.flat
         #expect(sql(look([.test("status", .is, "it's")], order: [.init("created_at", isDown: true), .init("id")], limit: 10)) == "select * from users where status = 'it''s' order by created_at desc, id limit 10")
         #expect(sql(look(order: [.init("age", isDown: true, nullsLast: true)])) == "select * from users order by age desc nulls last")
         #expect(sql(look([.test("age", .more, "3"), .sql("a or b"), .sql("c = 1")])) == "select * from users where age > 3 and (a or b) and c = 1", "brackets only where they are needed")
-        #expect(sql(look([.test("age", .is, "3")], search: "50%_a\\b")) == #"select * from users where age = 3 and (users.*)::text ilike E'%50\\%\\_a\\\\b%'"#)
+        #expect(sql(look([.test("age", .is, "3")], search: "50%_a b")) == #"select * from users where age = 3 and (users.*)::text ilike E'%50\\%\\_a b%'"#)
     }
     @Test func writesEachKindOfCondition() {
         func one(_ c: Condition) -> String { String(sql(look([c])).dropFirst("select * from users where ".count)) }
         #expect(one(.test("id", .is, "42")) == "id = 42" && one(.test("id", .is, "x")) == "id = 'x'" && one(.test("email", .is, "42")) == "email = '42'" && one(.test("isActive", .is, "t")) == "\"isActive\" = true" && one(.test("age", .is, "-1.5")) == "age = -1.5")
         #expect(one(.test("email", .isNot, "a")) == "email <> 'a'" && one(.test("status", .isNot, "a")) == "status is distinct from 'a'", "a column that can be null keeps its nulls")
         #expect(one(.test("email", .contains, "a%")) == #"email ilike E'%a\\%%'"# && one(.test("id", .contains, "4")) == "id::text ilike '%4%'" && one(.test("status", .lacks, "a")) == "(status ilike '%a%') is not true" && one(.test("email", .lacks, "a")) == "email not ilike '%a%'" && one(.test("email", .begins, "a")) == "email ilike 'a%'")
-        #expect(one(.test("age", .less, "3")) == "age < 3" && one(.test("age", .atLeast, "3")) == "age >= 3" && one(.test("age", .atMost, "3")) == "age <= 3" && one(.test("created_at", .more, "2026-01-01")) == "created_at > '2026-01-01'")
+        #expect(one(.test("age", .less, "3")) == "age < 3" && one(.test("age", .atLeast, "3")) == "age >= 3" && one(.test("age", .atMost, "3")) == "age <= 3" && one(.test("created_at", .more, "2026-01-01")) == "created_at > '2026-01-01'" && one(.test("weight", .is, "0.1")) == "weight = '0.1'", "a number like 0.1 is a slightly different one in such a column")
         #expect(one(.test("age", .isNull)) == "age is null" && one(.test("age", .isNotNull)) == "age is not null")
     }
     @Test func readsBackWhatItWrote() {
@@ -42,6 +42,26 @@ private func read(_ text: String) -> Look? { SQLText(text).statements.first.flat
         #expect(read("select * from users where case when a and b then c end and d = 1") == look([.sql("case when a and b then c end"), .test("d", .is, "1")]))
         for s in ["select id from users", "select * from users u", "select * from users, orders", "select * from users join orders on true", "select * from nothing", "select distinct * from users", "select * from users group by id", "select * from users order by lower(email)", "select * from users order by 1", "select * from users offset 3", "select * from users where", "select * from users limit all", "select * from log", "select * from users for update", "select *, 1 from users", "select * from users union select 1", "select * from only users", "insert into users values (1)", "select * from users order by id nulls first"] { #expect(read(s) == nil, "\(s)") }
         #expect(read("select * from users where a = 1 order by id limit 3 offset 2") == nil)
+    }
+    @Test func neverChangesWhatSomeoneTyped() {
+        // Both leave out what is null, and the words for a click don't.
+        #expect(read("select * from users where status <> 'a'") == look([.sql("status <> 'a'")]) && read("select * from users where status not ilike '%a%'") == look([.sql("status not ilike '%a%'")]) && read("select * from users where email <> 'a' and email != 'b'") == look([.test("email", .isNot, "a"), .test("email", .isNot, "b")]), "where nothing is null, it is the same")
+        #expect(read("select * from users where status is distinct from 'a'") == look([.test("status", .isNot, "a")]) && read("select * from users where weight = 0.1") == look([.sql("weight = 0.1")]) && read("select * from users where email = 5") == look([.sql("email = 5")]), "the server will say what is wrong with it")
+        for typed in ["status <> 'a'", "weight = 0.1", "email = 5", "id = '5'", "\"isActive\" = 't'", "age = 3", "users.age > 3", "email ilike 'a%'"] { let l = read("select * from users where " + typed); #expect(l != nil, "\(typed)"); let again = SQLText(sql(l!)).tokens.map(\.value).joined(separator: " "); #expect(again.hasSuffix(SQLText(typed.replacingOccurrences(of: "users.", with: "")).tokens.map(\.value).joined(separator: " ")), "\(typed) became \(sql(l!))") }
+        // A column that isn't there must not be dropped with its condition, and the server knows some that aren't listed.
+        for s in ["select * from users where emial = 'a'", "select * from users order by emial", "select * from users where ctid = '(0,1)'", "select * from users where id = 1 and xmin is not null"] { #expect(read(s) == nil, "\(s)") }
+        // Something could hide behind it.
+        for s in ["select * from users where (true; commit; drop table users)", "select * from users where a = (1;2)"] { #expect(read(s) == nil, "\(s)") }; #expect(read("select * from users where email = 'a;b'") == look([.test("email", .is, "a;b")]))
+    }
+    @Test func findsWordsInAnyColumn() {
+        // Inside a whole row, the server writes some signs twice.
+        for (words, inside) in [("say \"hi\"", #"say ""hi"""#), (#"C:\new"#, #"C:\\\\new"#), ("50%", #"50\%"#)] { let s = sql(look(search: words)); #expect(SQLText(s).tokens.last.flatMap { unquoted($0.value) } == "%" + inside + "%", "\(s)"); #expect(read(s) == look(search: words), "\(s)") }
+    }
+    @Test func aDayIsAWholeDay() {
+        func meant(_ column: String, _ test: Condition.Test, _ value: String) -> [Condition] { Condition.meant(column, test, value, facts) }
+        #expect(meant("created_at", .is, "2026-12-31") == [.test("created_at", .atLeast, "2026-12-31"), .test("created_at", .less, "2027-01-01")] && meant("created_at", .more, "2026-12-17") == [.test("created_at", .atLeast, "2026-12-18")] && meant("created_at", .atMost, "2026-12-17") == [.test("created_at", .less, "2026-12-18")])
+        #expect(meant("created_at", .less, "2026-12-17") == [.test("created_at", .less, "2026-12-17")] && meant("created_at", .atLeast, "2026-12-17") == [.test("created_at", .atLeast, "2026-12-17")] && meant("created_at", .atMost, "2026-12-17 10:00") == [.test("created_at", .atMost, "2026-12-17 10:00")] && meant("created_at", .is, "2026-02-30") == [.test("created_at", .is, "2026-02-30")] && meant("age", .is, "3") == [.test("age", .is, "3")])
+        #expect(dayAfter("2028-02-28 23:59:59+01") == "2028-02-29" && dayAfter("infinity") == nil)
     }
     @Test func goesOnWithMore() {
         #expect(look(order: [.init("created_at", isDown: true)]).page(in: catalog, facts, from: 200, count: 201) == "select * from users order by created_at desc, id desc limit 201 offset 200", "rows with the same date keep their order")
@@ -71,12 +91,34 @@ private func read(_ text: String) -> Look? { SQLText(text).statements.first.flat
         func said(_ c: Condition) -> String { let w = c.words(facts); return [w.column, w.test, w.value].joined(separator: "|") }
         #expect(said(.test("status", .is, "active")) == "status|is|active" && said(.test("created_at", .more, "2026-01-01")) == "created_at|after|2026-01-01" && said(.test("age", .more, "3")) == "age|over|3" && said(.test("age", .isNull)) == "age|is null|" && said(.sql("a or b")) == "||a or b" && said(.test("status", .is, "")) == "status|is|empty text")
     }
-    @Test func changesOneValue() {
-        let row: [String: String?] = ["id": "7", "email": "a", "status": nil]
-        #expect(facts.change("status", of: row, to: "it's", in: users) == "update users set status = 'it''s' where id = 7" && facts.change("status", of: row, to: nil, in: users) == "update users set status = null where id = 7" && facts.change("age", of: row, to: "3", in: users) == "update users set age = 3 where id = 7" && facts.change("age", of: row, to: "", in: users) == "update users set age = null where id = 7", "a number can't be an empty text")
-        #expect(facts.change("status", of: ["email": "a"], to: "x", in: users) == nil && TableFacts(columns: facts.columns).change("status", of: row, to: "x", in: users) == nil, "without knowing which row it is, there is nothing to write")
-        #expect(facts.delete(row, in: users) == "delete from users where id = 7" && facts.insert(row, in: users) == "insert into users (id, email, status) values (7, 'a', null)")
-        var two = facts; two.primaryKey = ["id", "email"]; #expect(two.delete(row, in: audit) == "delete from audit.log where id = 7 and email = 'a'")
+    @Test func changesSomeValuesOfARow() {
+        let row: [String: String?] = ["id": "7", "email": "a", "status": nil, "age": "3"]; func change(_ values: (String, String?)..., of r: [String: String?]? = nil, in t: Relation = users, by f: TableFacts? = nil) -> RowChange? { var c = RowChange(t, f ?? facts, row: r ?? row); for v in values { c?.set(v.0, to: v.1) }; return c }
+        #expect(change(("status", "it's"))?.sql == "update users set status = 'it''s' where id = 7" && change(("email", nil))?.sql == "update users set email = null where id = 7" && change(("age", "4"))?.sql == "update users set age = 4 where id = 7" && change(("age", ""))?.sql == "update users set age = null where id = 7", "a number can't be an empty text")
+        let two = change(("status", "new"), ("age", "4"), ("status", "newer")); #expect(two?.sql == "update users set status = 'newer', age = 4 where id = 7" && two?.check == "select status, age from users where id = 7 for no key update" && two?.expected == [nil, "3"]); #expect(two?["status"] == .some("newer") && two?["email"] == nil && two?.fits(["id": "7"]) == true && two?.fits(["id": "8"]) == false && two?.fits(["email": "a"]) == false)
+        #expect(change(("age", "4"), ("age", "3"))?.isEmpty == true && change(("status", nil))?.isEmpty == true && two?.isEmpty == false, "as it was, so there is nothing to do")
+        #expect(change(of: ["email": "a"]) == nil && change(by: TableFacts(columns: facts.columns)) == nil, "without knowing which row it is, there is nothing to write")
+        var both = facts; both.primaryKey = ["id", "email"]; #expect(change(("age", "4"), in: audit, by: both)?.sql == "update audit.log set age = 4 where id = 7 and email = 'a'")
+    }
+    @Test func takesARowOutOrAddsOne() {
+        let row: [String: String?] = ["id": "7", "email": "a", "status": nil], gone = RowChange(users, facts, row: row, kind: .gone), new = RowChange(users, facts, row: ["email": "a", "status": nil], kind: .new)
+        #expect(gone?.sql == "delete from users where id = 7" && gone?.check == nil && gone?.isEmpty == false && new?.sql == "insert into users (email, status) values ('a', null)" && new?.isEmpty == false && new?.fits(row) == false)
+    }
+    @Test func knowsTheWayBack() {
+        var c = RowChange(users, facts, row: ["id": "7", "email": "a", "status": nil])!; c.set("status", to: "a very long status"); c.set("email", to: "b")
+        // The server can have made something else of it.
+        let back = c.reverse(stored: ["id": "7", "email": "b", "status": "a very long"]); #expect(back?.sql == "update users set status = null, email = 'a' where id = 7" && back?.expected == ["a very long", "b"])
+        var key = RowChange(users, facts, row: ["id": "7", "email": "a"])!; key.set("id", to: "8"); #expect(key.sql == "update users set id = 8 where id = 7" && key.reverse(stored: ["id": "8", "email": "a"])?.sql == "update users set id = 7 where id = 8")
+        #expect(c.reverse(stored: ["id": "7", "email": "a", "status": nil]) == nil, "nothing has come of it"); #expect(RowChange(users, facts, row: ["email": "a"], kind: .new)?.reverse(stored: ["id": "9", "email": "a"])?.sql == "delete from users where id = 9" && RowChange(users, facts, row: ["id": "7"], kind: .gone)?.reverse(stored: ["id": "7"]) == nil)
+    }
+    @Test func writesValuesForTheirColumns() {
+        func value(_ column: String, _ v: String?) -> String { facts.written(v, for: column) }
+        #expect(value("path", "") == "''" && value("path", "a.b") == "'a.b'" && value("status", "") == "''" && value("created_at", "") == "null" && value("ref", "") == "null" && value("data", "") == "null", "an empty text only means null where it can't mean itself")
+        #expect(value("weight", "0.1") == "'0.1'" && value("weight", "") == "null" && value("age", "12") == "12" && value("age", "twelve") == "'twelve'" && value("age", nil) == "null")
+        #expect(facts.delete(["id": "7"], in: users) == "delete from users where id = 7" && facts.insert(["id": "7", "email": "a", "status": nil], in: users) == "insert into users (id, email, status) values (7, 'a', null)")
+    }
+    @Test func onlyAFinishedIndexTellsRowsApart() throws {
+        func facts(_ more: String) throws -> TableFacts { try TableFacts(json: #"{"columns":[{"number":1,"name":"code","type":"text","typeID":25,"isRequired":true}],"indexes":[{"name":"i","columns":["code"],"isUnique":true,"text":"CREATE UNIQUE INDEX"\#(more)}]}"#, enums: []) }
+        #expect(try facts("").identity == ["code"]); #expect(try facts(#","isValid":true"#).identity == ["code"]); #expect(try facts(#","isValid":false"#).identity == [], "it was left half done, so there can be two of a kind")
     }
     @Test func readsTheCatalog() throws {
         let c = try Catalog(json: #"{"version":160004,"database":"shop","user":"me","relations":[{"id":16400,"schema":"public","name":"users","kind":"r","rows":12,"bytes":8192,"isVisible":true,"isReadable":true,"note":null},{"id":16401,"schema":"audit","name":"x","kind":"p","rows":-1,"bytes":0,"isVisible":false,"isReadable":false,"note":"old"}],"enums":[{"id":17000,"name":"mood","values":["ok","bad"]}]}"#)

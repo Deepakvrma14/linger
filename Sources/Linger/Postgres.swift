@@ -75,6 +75,10 @@ final class Postgres: @unchecked Sendable {
         var isLost = false
         /// Someone stopped it.
         var wasStopped = false
+        /// The connection broke off at the very moment when it was being kept, so nobody knows whether it was.
+        var isUnknown = false
+        /// Which one of several changes it is about.
+        var index: Int? = nil
         /// What stands there by now, when that is the problem.
         var found: [String?]? = nil
         var isTooSlow: Bool { code == "57014" && !wasStopped }
@@ -208,26 +212,35 @@ final class Postgres: @unchecked Sendable {
     }
 
     /// A change of our own that has to hit exactly one row. `check` gets what stands there now and keeps it from changing, and that has to be what is expected.
-    func edit(_ sql: String, check: String? = nil, expected: [String?] = []) async throws(Problem) -> Answer {
+    struct Edit: Equatable, Sendable { var sql: String, check: String? = nil, expected: [String?] = [] }
+    /// Makes all of them, or none. `patience`: how long it waits for a row that someone else is changing.
+    func edit(_ all: [Edit], patience: Double = 10) async throws(Problem) -> [Answer] {
         try await work { [self] in
             guard transaction != .failed else { return .failure(.isBroken) }
-            let isInside = transaction == .open
-            func fail(_ p: Problem) -> Result<Answer, Problem> { if isOpen { _ = tell(isInside ? Self.undo : "rollback") }; return .failure(p) }
-            func none(_ n: Int) -> Problem { n == 0 ? Problem(text: "This row isn’t there any more. Nothing was changed.", code: Problem.gone) : Problem(text: "This is about \(n) rows, not one. Nothing was changed.", code: Problem.several) }
-            switch tell((isInside ? "savepoint linger_run" : "begin") + (check.map { "; " + $0 } ?? "")) {
-            case .failure(var p): p.position = nil; return fail(p)
-            case .success(let a) where check != nil:
-                guard a.rows.count == 1 else { return fail(none(a.rows.count)) }
-                if a.rows[0] != expected { return fail(Problem(text: "Someone has changed this meanwhile. Nothing was changed.", code: Problem.changed, found: a.rows[0])) }
-            case .success: break
+            let isInside = transaction == .open; var done: [Answer] = [], start = isInside ? "savepoint linger_run" : "begin; set local lock_timeout = \(Int(patience * 1000))"
+            func none(_ n: Int) -> Problem { n == 0 ? Problem(text: "This row isn’t there any more.", code: Problem.gone) : Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
+            func make(_ e: Edit) -> Result<Answer, Problem> {
+                let first = [start, e.check ?? ""].filter { !$0.isEmpty }.joined(separator: "; "); start = ""
+                if !first.isEmpty {
+                    switch tell(first) {
+                    case .failure(var p): p.position = nil; return .failure(p)
+                    case .success(let a): if e.check != nil { guard a.rows.count == 1 else { return .failure(none(a.rows.count)) }; if a.rows[0] != e.expected { return .failure(Problem(text: "Someone has changed this meanwhile.", code: Problem.changed, found: a.rows[0])) } }
+                    }
+                }
+                return one(e.sql, .max).flatMap { a in let n = a.command.split(separator: " ").last.flatMap { Int($0) } ?? 0; return n == 1 ? .success(a) : .failure(none(n)) }
             }
-            let r = one(sql, .max)
-            guard case .success(let a) = r else { if case .failure(let p) = r { return fail(p) }; return r }
-            let n = a.command.split(separator: " ").last.flatMap { Int($0) } ?? 0
-            guard n == 1 else { return fail(none(n)) }
+            for (i, e) in all.enumerated() {
+                switch make(e) {
+                case .success(let a): done.append(a)
+                case .failure(var p):
+                    if isOpen { _ = tell(isInside ? Self.undo : "rollback") }
+                    if p.code == "55P03" { p = Problem(text: "Someone else is changing this row right now. Try again in a moment.", code: p.code) }
+                    p.index = i; return .failure(p)
+                }
+            }
             // Some rules are only checked here, and then nothing is kept.
-            if case .failure(let p) = tell(isInside ? Self.keep : "commit") { return .failure(p) }
-            return r
+            if !all.isEmpty, case .failure(var p) = tell(isInside ? Self.keep : "commit") { p.isUnknown = p.isLost && !isInside; return .failure(p) }
+            return .success(done)
         }
     }
 

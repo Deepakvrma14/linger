@@ -283,12 +283,6 @@ extension NSImage {
     }
 }
 
-/// The day after the one a moment is in, as the server writes it.
-func dayAfter(_ moment: String) -> String? {
-    let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "UTC"); f.dateFormat = "yyyy-MM-dd"
-    return f.date(from: String(moment.prefix(10))).map { f.string(from: $0.addingTimeInterval(86400)) }
-}
-
 // MARK: The cells
 
 @MainActor final class GridRows: NSView, NSMenuItemValidation {

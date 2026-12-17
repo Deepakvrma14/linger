@@ -42,24 +42,44 @@ import Testing
         // Some things can only be done on their own.
         #expect(try await p.change("vacuum plain").command == "VACUUM"); p.close()
     }
+    private func edit(_ p: Postgres, _ all: Postgres.Edit..., patience: Double = 10) async -> Postgres.Problem? { do { _ = try await p.edit(all, patience: patience); return nil } catch { return error } }
+    private func rename(_ id: Int, from old: String?, to new: String) -> Postgres.Edit { .init(sql: "update users set name = '\(new)' where id = \(id) returning name, id", check: "select name from users where id = \(id) for no key update", expected: [old]) }
     @Test func editsHitExactlyOneRow() async throws {
-        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); func now(_ id: Int) -> String { LivePostgres.psql(name, "select name from users where id = \(id)") }
-        func check(_ id: Int) -> String { "select name from users where id = \(id) for no key update" }
-        let a = try await p.edit("update users set name = 'Zoë' where id = 2 returning name, id", check: check(2), expected: ["Chitra Iyer"]); #expect(a.rows == [["Zoë", "2"]] && a.command == "UPDATE 1" && p.transaction == .none && now(2) == "Zoë")
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); func now(_ id: Int) -> String { LivePostgres.psql(name, "select name from users where id = \(id)") }; func left() -> String { LivePostgres.psql(name, "select count(*) from plain") }
+        let a = try await p.edit([rename(2, from: "Chitra Iyer", to: "Zoë")]); #expect(a.count == 1 && a[0].rows == [["Zoë", "2"]] && a[0].command == "UPDATE 1" && p.transaction == .none && now(2) == "Zoë")
         // Someone else has been faster.
-        let e = await problem { () async throws(Postgres.Problem) in _ = try await p.edit("update users set name = 'Max' where id = 2", check: check(2), expected: ["Chitra Iyer"]) }; #expect(e?.code == Postgres.Problem.changed && e?.found == ["Zoë"] && p.transaction == .none && now(2) == "Zoë", "\(String(describing: e))")
-        #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("update users set name = 'Max' where id = 9999", check: check(9999), expected: ["x"]) }?.code == Postgres.Problem.gone)
+        let e = await edit(p, rename(2, from: "Chitra Iyer", to: "Max")); #expect(e?.code == Postgres.Problem.changed && e?.found == ["Zoë"] && e?.index == 0 && p.transaction == .none && now(2) == "Zoë", "\(String(describing: e))"); #expect(await edit(p, rename(9999, from: "x", to: "Max"))?.code == Postgres.Problem.gone)
         // It would have hit more, or nothing at all.
-        let many = await problem { () async throws(Postgres.Problem) in _ = try await p.edit("delete from plain where a in (3, 4)") }; #expect(many?.code == Postgres.Problem.several && many?.text.contains("2 rows") == true && LivePostgres.psql(name, "select count(*) from plain") == "30", "\(String(describing: many))"); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("delete from users where id = 9999") }?.code == Postgres.Problem.gone)
+        let many = await edit(p, .init(sql: "delete from plain where a in (3, 4)")); #expect(many?.code == Postgres.Problem.several && many?.text.contains("2 rows") == true && left() == "30", "\(String(describing: many))"); #expect(await edit(p, .init(sql: "delete from users where id = 9999"))?.code == Postgres.Problem.gone)
         // In someone's own transaction, everything else in it stays.
-        _ = try await p.run("begin"); _ = try await p.change("delete from plain where a > 10"); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("delete from plain where a in (3, 4)") }?.code == Postgres.Problem.several); #expect(p.transaction == .open); _ = try await p.edit("update users set name = 'Max' where id = 3", check: check(3), expected: ["Dev Okafor"]); #expect(now(3) == "Dev Okafor" && p.transaction == .open)
-        _ = try await p.run("commit"); #expect(now(3) == "Max" && LivePostgres.psql(name, "select count(*) from plain") == "10"); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("update users set status = null where id = 3", check: check(3), expected: ["Max"]) }?.code == "23502"); #expect(p.transaction == .none); p.close()
+        _ = try await p.run("begin"); _ = try await p.change("delete from plain where a > 10"); #expect(await edit(p, .init(sql: "delete from plain where a in (3, 4)"))?.code == Postgres.Problem.several); #expect(p.transaction == .open); #expect(await edit(p, rename(3, from: "Dev Okafor", to: "Max")) == nil); #expect(now(3) == "Dev Okafor" && p.transaction == .open)
+        _ = try await p.run("commit"); #expect(now(3) == "Max" && left() == "10"); #expect(await edit(p, .init(sql: "update users set status = null where id = 3"))?.code == "23502"); #expect(p.transaction == .none); p.close()
+    }
+    @Test func severalEditsAreMadeTogether() async throws {
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); func names() -> String { LivePostgres.psql(name, "select string_agg(name, ',' order by id) from users where id in (2, 3)") }
+        let e = await edit(p, rename(2, from: "Chitra Iyer", to: "A"), rename(3, from: "someone", to: "B")); #expect(e?.index == 1 && e?.code == Postgres.Problem.changed && e?.found == ["Dev Okafor"] && names() == "Chitra Iyer,Dev Okafor", "\(names())")
+        let wrong = await edit(p, rename(2, from: "Chitra Iyer", to: "A"), .init(sql: "update users set age = 'old' where id = 3")); #expect(wrong?.index == 1 && wrong?.code == "22P02" && wrong?.position == 24 && names() == "Chitra Iyer,Dev Okafor", "\(String(describing: wrong))")
+        #expect(await edit(p, rename(2, from: "Chitra Iyer", to: "A"), rename(3, from: "Dev Okafor", to: "B"), rename(2, from: "A", to: "C")) == nil); #expect(names() == "C,B"); p.close()
+    }
+    @Test func doesNotWaitForeverForARow() async throws {
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name), other = try await connect(name); _ = try await other.run("begin"); _ = try await other.run("update users set name = 'Mine' where id = 2"); let start = Date()
+        let e = await edit(p, rename(2, from: "Chitra Iyer", to: "A"), patience: 0.4); #expect(e?.text.contains("Someone else is changing this row") == true && e?.isLost == false && p.transaction == .none && Date().timeIntervalSince(start) < 3, "\(String(describing: e))")
+        _ = try await other.run("commit"); #expect(await edit(p, rename(2, from: "Chitra Iyer", to: "A"), patience: 0.4)?.found == ["Mine"]); p.close(); other.close()
+    }
+    @Test func knowsWhenNobodyKnows() async throws {
+        let name = LivePostgres.shopOfItsOwn(); func cut(after: Double) -> Task<String, Never> { Task.detached { try? await Task.sleep(for: .seconds(after)); return LivePostgres.psql("postgres", "select pg_terminate_backend(pid) from pg_stat_activity where datname = '\(name)' and application_name <> 'other'") } }
+        // Before the end, nothing can have been kept.
+        var p = try await connect(name); let other = try await connect(name); _ = try await other.run("set application_name = 'other'"); _ = try await other.run("begin"); _ = try await other.run("update users set name = 'Mine' where id = 2")
+        var cutting = cut(after: 0.3), e = await edit(p, rename(2, from: "Chitra Iyer", to: "A")); _ = await cutting.value; #expect(e?.isLost == true && e?.isUnknown == false, "\(String(describing: e))"); _ = try await other.run("rollback")
+        // While it is being kept, it can have worked.
+        _ = LivePostgres.psql(name, "create function slow() returns trigger language plpgsql as $$ begin perform pg_sleep(1.5); return null; end $$; create constraint trigger slow after update on users deferrable initially deferred for each row execute function slow()")
+        p = try await connect(name); cutting = cut(after: 0.5); e = await edit(p, rename(2, from: "Chitra Iyer", to: "A")); _ = await cutting.value; #expect(e?.isLost == true && e?.isUnknown == true, "\(String(describing: e))"); p.close(); other.close()
     }
     @Test func aBrokenTransactionIsLeftAlone() async throws {
         let p = try await connect(); _ = try await p.run("begin"); _ = try await p.run("savepoint mine"); _ = await problem(p, "select x"); #expect(p.transaction == .failed)
         #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.look("select 1", seconds: 5) }?.code == "25P02"); #expect(p.transaction == .failed)
         #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.read("select 1") }?.code == "25P02"); #expect(p.transaction == .failed)
-        #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("delete from plain where a = 1") }?.code == "25P02"); #expect(p.transaction == .failed)
+        #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit([.init(sql: "delete from plain where a = 1")]) }?.code == "25P02"); #expect(p.transaction == .failed)
         _ = try await p.run("rollback to mine"); #expect(p.transaction == .open, "so their own way back still works"); p.close()
     }
     @Test func saysWhatIsWrong() async throws {
@@ -133,7 +153,7 @@ import Testing
             for column in f.columns { let value = try await p.look("select \(sqlName(column.name))::text from \(t.sql) where \(sqlName(column.name)) is not null limit 1", seconds: 5).rows.first?[0] ?? "1"
                 for test in Condition.Test.allCases where !(column.kind == .json && [.more, .less, .atLeast, .atMost].contains(test)) && !(column.kind == .flag && t.name == "x") { looks.append(Look(table: t.tableName, conditions: [.test(column.name, test, test == .isNull || test == .isNotNull ? "" : value)], search: "a_%'\\", order: [.init(column.name, isDown: true, nullsLast: true)])) } }
             for l in looks { for sql in [l.sql(in: c, f), l.page(in: c, f, from: 10, count: 5), l.count(in: c, f)] { do { _ = try await p.look(#require(sql), seconds: 5) } catch { Issue.record("\(sql!) \(error)") } }
-                #expect(SQLText(l.sql(in: c, f)!).statements.first.flatMap { Look(reading: $0, in: c) } == l, "\(l.sql(in: c, f)!)") }
+                #expect(SQLText(l.sql(in: c, f)!).statements.first.flatMap { Look(reading: $0, in: c, f) } == l, "\(l.sql(in: c, f)!)") }
         }
         p.close()
     }
