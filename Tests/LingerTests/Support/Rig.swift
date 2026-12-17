@@ -52,7 +52,7 @@ import Vision
 
     /// Lets go of everything first, so that nothing is opened anew, then ends what runs.
     func end() {
-        for c in model.controllers.values { c.leave() }
+        model.pulses.stop(); for c in model.controllers.values { c.leave() }
         for k in [keeper, Keeper(program: keeper.program, folder: home.url.path + "/far/.linger/sessions")] { for r in k.running() { k.end(r.id) } }
         home.remove()
     }
@@ -206,6 +206,7 @@ import Vision
     [ -e "$H/slow" ] && sleep "$(cat "$H/slow")"
     [ -n "$tty" ] && [ -e "$H/asks" ] && { stty -echo; printf "me@far's password: "; read -r word; stty echo; echo; echo "$word" >> "$H/password"; }
     case "$last" in *.claude/projects*) echo asked >> "$H/asked-chats"; [ -e "$H/asking" ] && echo x > "$H/too-many-at-once"; touch "$H/asking"; [ -e "$H/slow-chats" ] && sleep "$(cat "$H/slow-chats")"; rm -f "$H/asking";; esac
+    case "$last" in *pressure*) echo >> "$H/asked-pulse"; [ -e "$H/deaf" ] && exit 1;; esac
     cd "$H/far"; env -i HOME="$H/far" SHELL=/bin/bash BASH_SILENCE_DEPRECATION_WARNING=1 PATH="$H/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM="$TERM" LANG=en_US.UTF-8 TMPDIR="$TMPDIR" /bin/sh -c "$last" <&0 &
     # A connection breaks off without a farewell from the other side.
     P=$!; trap 'exit 255' TERM; [ -n "$tty" ] && { while kill -0 $P 2>/dev/null; do

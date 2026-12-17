@@ -24,6 +24,8 @@ import SwiftUI
     var showsDatabase: Bool { tab == .databases && databases.shown != nil }
     /// Short words about one terminal, such as why it could not be opened.
     var notices: [String: Notice] = [:]
+    /// Why the machine in front is slow, while it is.
+    var slow: Slow?
     /// A program in this terminal has just put something on the clipboard. Said for a moment.
     private(set) var hasCopied: String?
     func copied(in id: String) {
@@ -97,6 +99,7 @@ import SwiftUI
     @ObservationIgnored private(set) lazy var databases = Databases(model: self)
     @ObservationIgnored private(set) lazy var memory = Memory(model: self)
     @ObservationIgnored private(set) lazy var tunnels = Tunnels(model: self)
+    @ObservationIgnored private(set) lazy var pulses = Pulses(model: self)
     /// Terminals by when they were last used, the latest first.
     @ObservationIgnored private(set) var recent: [String] = []
     @ObservationIgnored var delivering: Set<String> = []
@@ -155,7 +158,7 @@ import SwiftUI
         _ = memory   // It throws away what is too old.
         let ours = Set(workspace.terminals.map(\.id))
         DispatchQueue.global(qos: .utility).async { [keeper] in keeper?.tidyUp(keeping: ours) }
-        machines.tidyUp(keeping: ours)
+        machines.tidyUp(keeping: ours); pulses.start()
         changed(); onArrange()
     }
 
@@ -178,7 +181,7 @@ import SwiftUI
 
     func quit() {
         if let q = workspace.quick { if q.isWorthKeeping { workspace.keepQuick() } else { workspace.quick = nil; keeper.end(q.id, within: 0.5) } }
-        saveNow(); knowledge.saveNow(); controllers.values.forEach { $0.leave() }; databases.leaveAll(); tunnels.leave()
+        saveNow(); knowledge.saveNow(); controllers.values.forEach { $0.leave() }; databases.leaveAll(); tunnels.leave(); pulses.stop()
     }
 
     /// Changes what is known about a terminal, and everything that shows it.

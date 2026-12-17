@@ -86,3 +86,75 @@ public enum Command {
         }
     }
 }
+
+extension Command {
+    /// A program that goes on, with lines going both ways. It ends when nobody holds it any more.
+    public final class Conversation: @unchecked Sendable {
+        private let inside: Inside
+        /// `onLine` also gets when the line arrived, in seconds of `uptime`. Both are called in the background.
+        public init?(_ program: String, _ arguments: [String], environment: [String: String]? = nil, onLine: @escaping @Sendable (String, Double) -> Void, onEnd: @escaping @Sendable () -> Void) {
+            guard let i = Inside(program, arguments, environment ?? ProcessInfo.processInfo.environment, onLine, onEnd) else { return nil }
+            inside = i
+        }
+        deinit { inside.end() }
+        public func say(_ line: String) { inside.say(line) }
+        public func end() { inside.end() }
+        /// Goes on evenly, whatever happens to the clock. It stands still while the Mac sleeps.
+        public static var uptime: Double { now() }
+    }
+
+    /// Everything here happens in its queue.
+    private final class Inside: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "linger.conversation", qos: .utility), feed: Ends, out: Ends, pid: pid_t
+        private let onLine: @Sendable (String, Double) -> Void, onEnd: @Sendable () -> Void
+        private var reader: (any DispatchSourceRead)?, watcher: (any DispatchSourceProcess)?, rest = Data(), isOver = false, hasAll = false
+
+        init?(_ program: String, _ arguments: [String], _ environment: [String: String], _ onLine: @escaping @Sendable (String, Double) -> Void, _ onEnd: @escaping @Sendable () -> Void) {
+            guard let feed = Ends(), let out = Ends() else { return nil }
+            let nowhere = Darwin.open("/dev/null", O_WRONLY | O_CLOEXEC); defer { if nowhere >= 0 { Darwin.close(nowhere) } }
+            var pid: pid_t = 0
+            guard nowhere >= 0, Command.start(&pid, program, arguments, environment, nil, stdin: feed.read.number, stdout: out.write.number, stderr: nowhere) == 0 else { return nil }
+            feed.read.close(); out.write.close()
+            _ = fcntl(feed.write.number, F_SETNOSIGPIPE, 1); for end in [feed.write, out.read] { _ = fcntl(end.number, F_SETFL, O_NONBLOCK) }
+            self.feed = feed; self.out = out; self.pid = pid; self.onLine = onLine; self.onEnd = onEnd
+            let r = DispatchSource.makeReadSource(fileDescriptor: out.read.number, queue: queue), w = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+            reader = r; watcher = w
+            // They hold this until the program has ended, so that it is always seen off.
+            r.setEventHandler { self.read() }; r.setCancelHandler { self.out.read.close() }
+            w.setEventHandler { self.gone() }
+            r.resume(); w.resume()
+        }
+
+        func say(_ line: String) {
+            queue.async { [self] in
+                guard !isOver, feed.write.isOpen else { return }
+                // A pipe that is full belongs to a program that doesn't listen. It misses this one.
+                _ = Data((line + "\n").utf8).withUnsafeBytes { Darwin.write(feed.write.number, $0.baseAddress, $0.count) }
+            }
+        }
+
+        func end() {
+            queue.async { [self] in
+                guard !isOver, feed.write.isOpen else { return }
+                feed.write.close(); kill(pid, SIGTERM)
+                queue.asyncAfter(deadline: .now() + 1) { [self] in if !isOver { kill(pid, SIGKILL) } }
+            }
+        }
+
+        private func read() {
+            var buffer = [UInt8](repeating: 0, count: 65536)
+            let n = Darwin.read(out.read.number, &buffer, buffer.count)
+            guard n > 0 else { if n == 0 || (errno != EAGAIN && errno != EINTR) { hasAll = true; reader?.cancel() }; return }
+            let at = Command.now(); rest.append(contentsOf: buffer[0..<n])
+            while let end = rest.firstIndex(of: 10) { let line = String(decoding: rest[rest.startIndex..<end], as: UTF8.self); rest = Data(rest[(end + 1)...]); if !feed.write.isOpen { continue }; onLine(line, at) }
+            if rest.count > 65536 { rest = Data() }
+        }
+
+        private func gone() {
+            guard !isOver else { return }
+            var status: Int32 = 0; guard waitpid(pid, &status, WNOHANG) == pid else { return }
+            for _ in 0..<64 where !hasAll { var p = pollfd(fd: out.read.number, events: Int16(POLLIN), revents: 0); guard poll(&p, 1, 0) > 0 else { break }; read() }
+            isOver = true; feed.write.close(); if !hasAll { reader?.cancel() }; watcher?.cancel(); reader = nil; watcher = nil; onEnd()
+        }
+    }
+}

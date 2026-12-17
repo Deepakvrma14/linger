@@ -46,6 +46,8 @@ folders and offers to go on with the chats.
 **Machines** come from `~/.ssh/config`, which is only read. On the first visit Linger asks whether it may keep work
 running there. A yes puts a small program into `~/.linger` on that machine; Settings can remove it again.
 Files and pictures dropped on a terminal there are copied to `~/.linger/files` and stay until you delete them.
+When a machine is slow, the line at the top says why: a program that keeps its disk or CPU busy, too little memory, or
+a slow connection.
 
 ## Databases
 
@@ -98,7 +100,7 @@ so is everything a database answers.
 
 - `Sources/LingerCore`: everything that can be tested without a screen. What a terminal is doing (`Activity`, `Shell`,
   what a chat is asking), who needs you (`Attention`), names and the saved list (`Terminal`, `Workspace`), suggestions
-  (`Suggest`, `CommandLog`, `CommandGuide`), machines (`Machines`, `MachineScript`), databases (`Databases`, `Catalog`,
+  (`Suggest`, `CommandLog`, `CommandGuide`), machines (`Machines`, `MachineScript`, `Pulse`), databases (`Databases`, `Catalog`,
   `Look` for what is shown as SQL, `SQLText`, `SQLSuggest`, `Values`), chats, kept output, themes.
 - `Sources/Linger`: the app. `Model` joins it all up, `TerminalController` runs one terminal, `MainWindow` holds the
   sidebar, the top line and the panes. For databases: `Browser` is what one of them shows, `Postgres` talks to the server,
