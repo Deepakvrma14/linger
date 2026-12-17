@@ -39,6 +39,12 @@ private func one(_ text: String) -> SQLStatement { SQLText(text).statements[0] }
         for s in ["begin", "start transaction", "commit", "end", "abort", "rollback", "rollback to a", "savepoint a", "release a", "prepare transaction 'x'", "commit prepared 'x'"] { #expect(one(s).isAboutTransaction, "\(s)") }
         for s in ["select 1", "prepare a as select 1", "set x = 1", "update t set a = 1 where b", "start_it()"] { #expect(!one(s).isAboutTransaction, "\(s)") }
     }
+    @Test func knowsWhatIsKeptAndWhatMakesTables() {
+        func one(_ s: String) -> SQLStatement { SQLText(s).statements[0] }
+        for s in ["commit", "end", "COMMIT work", "commit prepared 'x'", "prepare transaction 'x'"] { #expect(one(s).isCommit, "\(s)") }; for s in ["rollback", "begin", "prepare a as select 1", "select 'commit'"] { #expect(!one(s).isCommit, "\(s)") }
+        for s in ["create table a ()", "drop view v", "alter table a add b int", "select * into a from b", "select make_one()", "do $$ begin end $$", "call make_it()", "rollback", "commit", "set search_path to x", "refresh materialized view v", "comment on table a is 'b'", "grant select on a to b"] { #expect(one(s).canChangeTables, "\(s)") }
+        for s in ["insert into a values (1)", "update a set b = 1 where c", "delete from a where b", "with x as (delete from a returning *) select * from x", "merge into a using b on c when matched then do nothing", "copy a to stdout", "truncate a", "begin", "savepoint a", "release a", "explain analyze delete from a", "show x", "vacuum a", "analyze"] { #expect(!one(s).canChangeTables, "\(s)") }
+    }
     @Test func knowsWhatLastsAsLongAsTheConnection() {
         for s in ["set search_path to x", "set role me", "set session x = 1", "set time zone 'utc'", "reset x", "prepare a as select 1", "listen x", "create temp table t ()", "create local temporary table t as select 1", "create temporary view v as select 1", "select * into temp x from t", "select set_config('a', 'b', false)", "select pg_advisory_lock(1)", "select pg_catalog.set_config('a', 'b', false)", "load 'x'"] { #expect(one(s).lastsWithConnection, "\(s)") }
         for s in ["set local x = 1", "set transaction read only", "set constraints all deferred", "select 1", "create table temp_x ()", "select 'set_config'", "update t set temp = 1 where a", "prepare transaction 'x'", "begin"] { #expect(!one(s).lastsWithConnection, "\(s)") }
@@ -56,10 +62,10 @@ private func one(_ text: String) -> SQLStatement { SQLText(text).statements[0] }
         #expect(one("alter table users add x int, drop column y").risk == "This deletes the column y of users for good.")
         for s in ["delete from users where id = 1", "update users set a = 1 where b", "select 1", "insert into t values (1)", "alter table t drop constraint x", "explain delete from t", "create table t (a int)", "alter table t alter a drop not null", "merge into t using s on true when matched then delete"] { #expect(one(s).risk == nil, "\(s)") }
     }
-    @Test func knowsWhenEachRowIsARow() {
-        for s in ["select * from users", "select id, lower(name) from shop.users u where a = 1 order by b limit 3", "select id from users as u", "table users", "select id from \"users\" where a in (1, 2)"] { #expect(one(s).readsOneTable, "\(s)") }
-        // Here one row can be made of several, and changing the wrong one would be worse than not being able to.
-        for s in ["select a.id, b.name from users a join users b on true", "select a.id, b.name from users a, users b", "with u as (select * from users) select * from u", "select * from (select * from users) x", "select id from users where a = (select 1)", "select id from users union select 1", "select max(id) from users group by a", "select distinct a from users", "update users set a = 1", "select 1", "select * from users having true", "select * from users natural join x"] { #expect(!one(s).readsOneTable, "\(s)") }
+    @Test func knowsWhereARowComesFrom() {
+        for s in ["select * from users", "select id, lower(name) from shop.users u where a = 1 order by b limit 3", "table users", "select id from \"users\" where a in (1, 2)", "select id from USERS", "select o.id, u.id, u.name from orders o join users u on u.id = o.user_id where u.id in (2, 3)", "select x.id, o.id from (select * from users) x, orders o", "select distinct on (status) id from users"] { #expect(one(s).hasOnce("users"), "\(s)") }
+        // Here the values of one row can come from several of its rows, and changing the wrong one would be worse than not being able to.
+        for s in ["select a.id, b.name from users a join users b on true", "select a.id, b.name from users a, shop.users b", "with u as (select * from users) select a.id, b.name from u a, u b", "select id from users where a = (select max(a) from users)", "select a.id, b.name from users a, \"users\" b", "select * from orders", "update users set a = 1"] { #expect(!one(s).hasOnce("users"), "\(s)") }
     }
     @Test func writesNamesAndTexts() {
         #expect(sqlName("users") == "users" && sqlName("order") == "\"order\"" && sqlName("createdAt") == "\"createdAt\"" && sqlName("a b\"c") == "\"a b\"\"c\"" && sqlName("1a") == "\"1a\"" && sqlName("a1_$") == "a1_$" && sqlName("né") == "\"né\"" && sqlName("") == "\"\"")

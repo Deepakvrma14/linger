@@ -20,6 +20,20 @@ final class MenuAction: NSMenuItem {
     @objc private func go() { body() }
 }
 
+/// A pull that goes on as long as the pointer rests outside.
+@MainActor final class Pull {
+    private var last: NSEvent?, timer: Timer?, body: (NSEvent) -> Void = { _ in }
+    func go(_ event: NSEvent, in view: NSView, _ body: @escaping (NSEvent) -> Void) {
+        last = event; self.body = body; body(event)
+        if view.visibleRect.contains(view.convert(event.locationInWindow, from: nil)) { timer?.invalidate(); timer = nil }
+        else if timer == nil {
+            let t = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in MainActor.assumeIsolated { if let self, let last = self.last { self.body(last) } } }
+            RunLoop.main.add(t, forMode: .common); timer = t
+        }
+    }
+    func end() { last = nil; timer?.invalidate(); timer = nil }
+}
+
 /// Fonts and colours of the grid, worked out once for a theme and a text size.
 @MainActor final class GridStyle {
     let theme: Theme, size: Double, row: Double
@@ -35,10 +49,10 @@ final class MenuAction: NSMenuItem {
         small = .monospacedDigitSystemFont(ofSize: max(9, size - 1.5), weight: .regular); name = .systemFont(ofSize: size - 0.5, weight: .semibold); tag = .systemFont(ofSize: size - 0.5, weight: .medium)
         ground = theme.terminal.ns; text = theme.text.ns; muted = theme.muted.ns; faint = theme.muted.mixed(with: theme.terminal, 0.3).ns; link = theme.working.ns
         line = theme.terminal.mixed(with: theme.text, theme.isDark ? 0.055 : 0.07).ns; hover = theme.terminal.mixed(with: theme.text, 0.035).ns
-        chosen = theme.terminal.mixed(with: theme.selection, theme.isDark ? 0.5 : 0.45).ns; pending = theme.terminal.mixed(with: theme.working, 0.28).ns; gone = theme.terminal.mixed(with: theme.error, 0.2).ns
+        chosen = theme.terminal.mixed(with: theme.selection, theme.isDark ? 0.5 : 0.45).ns; pending = theme.terminal.mixed(with: theme.working, 0.22).ns; gone = theme.terminal.mixed(with: theme.error, 0.2).ns
     }
 
-    func colour(_ tone: CellPart.Tone) -> NSColor { switch tone { case .plain: text; case .faint: faint; case .key: link; case .text: theme.ansi[2].ns; case .number: theme.ansi[5].ns } }
+    func colour(_ tone: CellPart.Tone) -> NSColor { switch tone { case .plain: text; case .faint: muted; case .key: link; case .text: theme.ansi[2].ns; case .number: theme.ansi[5].ns } }
     func colours(_ t: TagTone) -> (ink: NSColor, ground: NSColor) {
         if let c = tags[t] { return c }
         let back = theme.terminal, c: (RGB, RGB) = switch t {
@@ -80,6 +94,10 @@ extension NSImage {
     private var shown: (page: ObjectIdentifier, version: Int, columns: [GridColumn], cursor: GridPlace?)?
     private var watch: Watch?
     private(set) var editor: CellEditor?
+    /// What is being written there. Its row can move meanwhile.
+    private var writing: Browser.Cell?
+    /// The next choice doesn't move what is on screen, or goes sideways even when whole rows are chosen.
+    private var staysPut = false, goesAside = false
     static let headerHeight = 31.0
 
     init(model: Model) {
@@ -94,7 +112,7 @@ extension NSImage {
     required init?(coder: NSCoder) { fatalError("not used") }
     override var isFlipped: Bool { true }
 
-    func show(_ b: Browser?) { browser = b; watch?.end(); watch = Watch { [weak self] in self?.look() } }
+    func show(_ b: Browser?) { finishEditing(); browser = b; watch?.end(); watch = Watch { [weak self] in self?.look() } }
 
     // MARK: Keeping up
 
@@ -104,16 +122,18 @@ extension NSImage {
         if model.theme.id != style.theme.id || size != style.size { style = GridStyle(model.theme, size: size); isNew = true }
         guard let b = browser else { page = nil; return }
         let p = b.page, state = (ObjectIdentifier(p), p.version, p.columns, p.cursor)
-        _ = (p.anchor, p.sorted, p.look?.order, b.pending, p.widths)
+        _ = (p.anchor, p.sorted, p.look?.order, b.changed, b.going, p.widths)
         let isOther = shown?.page != state.0
-        if isOther { stopEditing(keep: false) }
+        if isOther { finishEditing(); rows.letGo(); gutter.letGo() }
         page = p
         // A shorter table moves the view by itself, and that is remembered as if someone had scrolled.
         let start = p.scroll
         if isOther || isNew || shown?.columns != state.2 || shown?.version != state.1 && fits.isEmpty { measure() }
         if isOther || isNew || shown?.version != state.1 { rows.forget() }
         place()
-        if isOther { scroll.contentView.scroll(to: limited(start)); scroll.reflectScrolledClipView(scroll.contentView) } else if shown?.cursor != state.3 { reveal() }
+        if isOther { scroll.contentView.scroll(to: limited(start)); scroll.reflectScrolledClipView(scroll.contentView) } else if shown?.cursor != state.3, !staysPut { reveal() }
+        staysPut = false; goesAside = false
+        if !isOther, shown?.version != state.1 { followEditor() }
         shown = state
         for v in [scroll, gutter] as [NSView] { v.alphaValue = b.isSlow ? 0.45 : 1 }
         for v in [self, rows, header, gutter] as [NSView] { v.needsDisplay = true }
@@ -175,10 +195,10 @@ extension NSImage {
     func rect(_ p: GridPlace) -> NSRect { guard edges.indices.contains(p.column + 1) else { return .zero }; return NSRect(x: edges[p.column], y: Double(p.row) * style.row, width: edges[p.column + 1] - edges[p.column], height: style.row) }
 
     /// Brings the chosen cell into view, and no more than that.
-    private func reveal() {
+    func reveal() {
         guard let page, let c = page.cursor, page.rows.indices.contains(c.row), edges.indices.contains(c.column + 1) else { return }
         var r = rect(c), view = scroll.contentView.bounds; r.size.width = min(r.width, view.width)
-        if page.anchor != nil, page.anchor?.row != c.row || page.anchor?.column == edges.count - 2 { r.origin.x = view.minX; r.size.width = 1 }
+        if page.anchor?.column == edges.count - 2, c.column == 0, !goesAside { r.origin.x = view.minX; r.size.width = 1 }
         if r.minY < view.minY { view.origin.y = r.minY } else if r.maxY > view.maxY { view.origin.y = r.maxY - view.height }
         if r.minX < view.minX { view.origin.x = r.minX } else if r.maxX > view.maxX { view.origin.x = r.maxX - view.width }
         let o = limited(view.origin)
@@ -195,15 +215,24 @@ extension NSImage {
     }
     func choose(_ p: GridPlace?, extend: Bool = false) {
         guard let page else { return }
+        goesAside = p?.column != page.cursor?.column
         page.anchor = extend ? page.anchor ?? page.cursor : nil
         page.cursor = p
     }
-    func chooseFirst() { if let page, page.cursor == nil, !page.rows.isEmpty, !page.columns.isEmpty { page.cursor = GridPlace(row: 0, column: 0) } }
+    /// The first one that can be seen.
+    func chooseFirst() {
+        guard let page, page.cursor == nil, !page.rows.isEmpty, !page.columns.isEmpty else { return }
+        let o = scroll.contentView.bounds.origin, c = column(at: max(0, o.x)) ?? 0
+        page.cursor = GridPlace(row: max(0, min(page.rows.count - 1, Int((o.y / style.row).rounded(.up)))), column: edges.indices.contains(c) && edges[c] < o.x ? min(page.columns.count - 1, c + 1) : c)
+    }
     func chooseRow(_ r: Int, extend: Bool = false) {
         guard let page, page.rows.indices.contains(r), !page.columns.isEmpty else { return }
         page.anchor = GridPlace(row: extend ? page.anchor?.row ?? page.cursor?.row ?? r : r, column: page.columns.count - 1); page.cursor = GridPlace(row: r, column: 0)
     }
-    func chooseAll() { guard let page, !page.rows.isEmpty, !page.columns.isEmpty else { return }; page.anchor = GridPlace(row: page.rows.count - 1, column: page.columns.count - 1); page.cursor = GridPlace(row: 0, column: 0) }
+    /// All of them are chosen through their numbers.
+    var hasWholeRows: Bool { guard let page, page.anchor != nil, let s = chosen else { return false }; return s.columns.count == page.columns.count }
+    func step(_ columns: Int) { if let page, let c = page.cursor { choose(GridPlace(row: c.row, column: max(0, min(page.columns.count - 1, c.column + columns)))) } }
+    func chooseAll() { guard let page, !page.rows.isEmpty, !page.columns.isEmpty else { return }; staysPut = page.cursor != GridPlace(row: 0, column: 0); page.anchor = GridPlace(row: page.rows.count - 1, column: page.columns.count - 1); page.cursor = GridPlace(row: 0, column: 0) }
 
     // MARK: Taking along
 
@@ -224,28 +253,48 @@ extension NSImage {
 
     // MARK: Writing
 
-    /// Writes a new value into a cell, or chooses one where there are only a few.
+    /// Writes a new value into a cell, or chooses one where there are only a few. It waits there until it is saved.
     func edit() {
-        guard let page, let b = browser, let at = page.cursor, page.columns.indices.contains(at.column), page.rows.indices.contains(at.row) else { return }
-        guard b.canChange(row: at.row, column: at.column) else { b.showsDetails = true; return }
-        let column = page.columns[at.column], value = page.rows[at.row][at.column], facts = column.column
+        guard let page, let b = browser, let at = page.cursor, page.columns.indices.contains(at.column), page.rows.indices.contains(at.row), !b.going.contains(at.row) else { return }
+        guard let cell = b.cell(at) else { b.showsDetails = true; b.sayWhyFixed(at); return }
+        finishEditing(); reveal()
+        let column = page.columns[at.column], facts = column.column, value = b.changed[at] ?? page.rows[at.row][at.column]
         let choices = column.kind == .flag ? ["true", "false"] : column.kind == .choice ? column.values : []
         if !choices.isEmpty {
             let menu = NSMenu(), now = column.kind == .flag ? value.map { $0 == "t" ? "true" : "false" } : value
-            func set(_ v: String?) { b.change(row: at.row, column: at.column, to: column.kind == .flag ? v.map { $0 == "true" ? "t" : "f" } : v) }
+            func set(_ v: String?) { b.change([cell], to: column.kind == .flag ? v.map { $0 == "true" ? "t" : "f" } : v) }
             menu.items = choices.map { v in MenuAction(v, isOn: v == now) { set(v) } } + (facts?.isRequired == true ? [] : [.separator(), MenuAction("null", isOn: value == nil) { set(nil) }])
             popUp(menu, at); return
         }
-        stopEditing(keep: true)
         let shownText = value.map { v in column.type == "jsonb" ? jsonLines(v).map { $0.map(\.text).joined() } ?? v : v } ?? ""
-        let e = CellEditor(shownText, font: column.kind == .json || column.kind == .uuid ? style.mono : style.font, style: style, cell: rect(at), in: rows.visibleRect) { [weak self] text, isByKey in
+        writing = cell
+        let e = CellEditor(shownText, font: column.kind == .json || column.kind == .uuid ? style.mono : style.font, style: style, isRight: column.kind == .number, cell: rect(at), in: rows.visibleRect) { [weak self] text, way in
             guard let self else { return }
-            editor?.removeFromSuperview(); editor = nil
-            if let text, text != shownText { if isByKey { b.change(row: at.row, column: at.column, to: text) } else { let keep = b.onWrite; b.onWrite = {}; b.change(row: at.row, column: at.column, to: text); b.onWrite = keep } } else if isByKey { window?.makeFirstResponder(rows) }
+            editor?.removeFromSuperview(); editor = nil; writing = nil
+            if way != .elsewhere { window?.makeFirstResponder(rows) }
+            if let text, text != shownText { b.change([cell], to: text) }
+            if way == .right { step(1) } else if way == .left { step(-1) }
         }
         editor = e; rows.addSubview(e); e.begin()
     }
-    private func stopEditing(keep: Bool) { editor?.finish(keep: keep, isByKey: false) }
+    /// Whoever was writing is done, and what they wrote counts. The keyboard stays with the rows.
+    func finishEditing() {
+        guard let e = editor else { return }
+        let isHere = e.hasKeyboard; e.finish(keep: true, .elsewhere)
+        if isHere { window?.makeFirstResponder(rows) }
+    }
+    /// The rows have been read again, and the one that is being written in can be in another place.
+    private func followEditor() {
+        guard let e = editor, let writing, let b = browser else { return }
+        if let at = b.place(of: writing) { e.move(to: rect(at), in: rows.visibleRect) } else { finishEditing() }
+    }
+    /// Takes the chosen values away, or the rows when they are chosen as a whole.
+    func deleteChosen() {
+        guard let b = browser, let page, let at = page.cursor, let s = chosen else { return }
+        if hasWholeRows { if s.rows.contains(where: b.canChange(row:)) { b.deleteRows(s.rows) } else { b.sayWhyFixed(at) }; return }
+        let all = s.rows.flatMap { r in s.columns.compactMap { b.cell(GridPlace(row: r, column: $0)) } }, open = all.filter { !$0.isRequired }
+        if !open.isEmpty { b.change(open, to: nil) } else if let c = all.first { b.note("\(c.name) can’t be null.") } else { b.sayWhyFixed(at) }
+    }
     /// For the tests, in which no menu can open.
     var onMenu: ((NSMenu) -> Void)?
     private func popUp(_ menu: NSMenu, _ at: GridPlace) { if let onMenu { onMenu(menu) } else { let r = rect(at); menu.popUp(positioning: nil, at: NSPoint(x: r.minX + 4, y: r.maxY + 2), in: rows) } }
@@ -273,11 +322,16 @@ extension NSImage {
             } else { menu.items += [MenuAction("Only Where It Is Null") { b.add(.test(n, .isNull, "")) }, MenuAction("Only Where It Is Not Null") { b.add(.test(n, .isNotNull, "")) }] }
         }
         menu.items.append(.separator())
-        if b.canChange(row: at.row, column: at.column) {
-            menu.items.append(MenuAction("Change…") { [weak self] in self?.edit() })
-            if value != nil, column.column?.isRequired != true { menu.items.append(MenuAction("Set to Null") { b.change(row: at.row, column: at.column, to: nil) }) }
+        let lines = chosen?.rows ?? at.row...at.row, words = lines.count == 1 ? "Row" : "\(lines.count) Rows", isGoing = lines.allSatisfy(b.going.contains)
+        if let cell = b.cell(at), !isGoing {
+            if !many { menu.items.append(MenuAction("Change…") { [weak self] in self?.edit() }) }
+            if many || value != nil, column.column?.isRequired != true, !hasWholeRows { menu.items.append(MenuAction("Set to Null") { [weak self] in self?.deleteChosen() }) }
+            if b.changed[at] != nil { menu.items.append(MenuAction("Take This Change Back") { b.change([cell], to: value) }) }
         }
-        if b.canChange(row: at.row) { menu.items += [MenuAction("Duplicate Row…") { b.duplicateRow(at.row) }, MenuAction("Delete Row…") { b.deleteRow(at.row) }] }
+        if b.canChange(row: at.row) {
+            if lines.count == 1, !isGoing { menu.items.append(MenuAction("Duplicate Row…") { b.duplicateRow(at.row) }) }
+            menu.items.append(isGoing ? MenuAction("Keep \(words)") { b.keepRows(lines) } : MenuAction("Delete \(words)") { b.deleteRows(lines) })
+        }
         menu.items.append(MenuAction(b.showsDetails ? "Hide Details" : "Show Details") { b.showsDetails.toggle() })
         return menu
     }
@@ -291,7 +345,9 @@ extension NSImage {
     private var cells: [GridPlace: Cell] = [:]
     private(set) var hovered: GridPlace?
     private var isOverArrow = false, pressed: GridPlace?
+    private let pull = Pull()
     static let inset = 10.0, arrow = 24.0
+    static func baseline(_ s: GridStyle, _ height: Double) -> Double { ((height + s.font.capHeight) / 2).rounded() }
 
     init(_ grid: GridView) { self.grid = grid; super.init(frame: .zero); wantsLayer = true; clipsToBounds = true; layerContentsRedrawPolicy = .onSetNeedsDisplay; setAccessibilityRole(.table) }
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -316,7 +372,7 @@ extension NSImage {
         return w + 2 * Self.inset + 1 + (isTagged(column) ? 12 : 0) + (column.link == nil ? 0 : Self.arrow - 6)
     }
     private func cell(_ at: GridPlace, _ value: String?, _ column: GridColumn, _ room: Double) -> Cell {
-        let s = grid.style, isPending = grid.browser?.pending.map { $0.row == at.row && $0.column == at.column } ?? false
+        let s = grid.style, isPending = grid.browser?.changed[at] != nil
         if !isPending, let c = cells[at] { return c }
         if cells.count > 6000 { cells = [:] }
         var tag: NSColor?, words: NSAttributedString
@@ -336,17 +392,17 @@ extension NSImage {
         guard let context = NSGraphicsContext.current?.cgContext, let page = grid.page, edges.count == page.columns.count + 1, edges.count > 1 else { return }
         let first = max(0, Int(dirty.minY / h)), last = min(page.rows.count - 1, Int((dirty.maxY - 0.01) / h))
         guard first <= last else { return }
-        let left = grid.column(at: max(0, dirty.minX)) ?? edges.count - 2, right = grid.column(at: dirty.maxX) ?? edges.count - 2, chosen = grid.chosen, pending = grid.browser?.pending, hasFocus = window?.firstResponder === self
+        let left = grid.column(at: max(0, dirty.minX)) ?? edges.count - 2, right = grid.column(at: dirty.maxX) ?? edges.count - 2, chosen = grid.chosen, changed = grid.browser?.changed ?? [:], going = grid.browser?.going ?? [], hasFocus = window?.firstResponder === self
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        let baseline = ((h + s.font.capHeight) / 2).rounded()
+        let baseline = Self.baseline(s, h)
         for r in first...last {
-            let y = Double(r) * h, isChosen = chosen?.rows.contains(r) == true, isGone = pending?.row == r && pending?.column == nil
+            let y = Double(r) * h, isChosen = chosen?.rows.contains(r) == true, isGone = going.contains(r)
             if isGone { s.gone.setFill(); NSRect(x: 0, y: y, width: bounds.width, height: h).fill() }
             else if isChosen, let chosen { (hasFocus ? s.chosen : s.hover).setFill(); NSRect(x: chosen.rows.count == 1 && chosen.columns.count == 1 ? 0 : edges[chosen.columns.lowerBound], y: y, width: chosen.rows.count == 1 && chosen.columns.count == 1 ? bounds.width : edges[chosen.columns.upperBound + 1] - edges[chosen.columns.lowerBound], height: h).fill() }
             else if hovered?.row == r { s.hover.setFill(); NSRect(x: 0, y: y, width: bounds.width, height: h).fill() }
             s.line.setFill(); NSRect(x: 0, y: y + h - 1, width: max(edges.last!, 0), height: 1).fill()
             for c in left...right {
-                let column = page.columns[c], at = GridPlace(row: r, column: c), x = edges[c], w = edges[c + 1] - x, isPending = pending?.row == r && pending?.column == c, value = isPending ? pending!.value : page.rows[r][c]
+                let column = page.columns[c], at = GridPlace(row: r, column: c), x = edges[c], w = edges[c + 1] - x, new = changed.isEmpty ? nil : changed[at], isPending = new != nil, value = new ?? page.rows[r][c]
                 let isLinked = column.link != nil && value != nil, after = column.link == nil ? Self.inset : Self.arrow, room = w - Self.inset - after
                 guard room > 4 else { continue }
                 if isPending { s.pending.setFill(); NSRect(x: x, y: y, width: w, height: h - 1).fill() }
@@ -393,12 +449,16 @@ extension NSImage {
         if event.clickCount == 2 { pressed = nil; grid.edit() }
     }
     override func mouseDragged(with event: NSEvent) {
-        guard let pressed, let page = grid.page else { return }
+        if pressed != nil { pull.go(event, in: self) { [weak self] in self?.choose($0) } }
+    }
+    func letGo() { pressed = nil; pull.end() }
+    private func choose(_ event: NSEvent) {
+        guard let pressed, let page = grid.page, !page.rows.isEmpty, !page.columns.isEmpty else { return }
         autoscroll(with: event)
         let p = convert(event.locationInWindow, from: nil), at = GridPlace(row: max(0, min(page.rows.count - 1, Int(p.y / grid.style.row))), column: grid.column(at: p.x) ?? (p.x < 0 ? 0 : page.columns.count - 1))
         if at != page.cursor { page.anchor = at == pressed ? nil : pressed; page.cursor = at }
     }
-    override func mouseUp(with event: NSEvent) { pressed = nil }
+    override func mouseUp(with event: NSEvent) { letGo() }
     override func menu(for event: NSEvent) -> NSMenu? {
         window?.makeFirstResponder(self)
         guard let at = grid.place(at: convert(event.locationInWindow, from: nil)) else { return nil }
@@ -412,7 +472,7 @@ extension NSImage {
         guard let page = grid.page, let b = grid.browser else { return }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift]), isShift = flags == .shift, toEnd = flags.subtracting(.shift) == .command, height = max(1, Int(visibleRect.height / grid.style.row) - 1)
         // The first key finds the first cell.
-        if page.cursor == nil, [36, 48, 49, 76, 115, 116, 119, 121, 123, 124, 125].contains(event.keyCode) { grid.chooseFirst(); if event.keyCode != 49, event.keyCode != 119 { return } }
+        if page.cursor == nil, [36, 48, 49, 51, 76, 115, 117, 116, 119, 121, 123, 124, 125].contains(event.keyCode) { grid.chooseFirst(); if event.keyCode != 49, event.keyCode != 119 { return } }
         func move(_ rows: Int, _ columns: Int) {
             guard !page.rows.isEmpty, !page.columns.isEmpty else { return }
             let c = page.cursor ?? GridPlace(row: 0, column: 0)
@@ -421,7 +481,7 @@ extension NSImage {
         }
         switch event.keyCode {
         case 125 where flags.isSubset(of: [.shift, .command]): move(toEnd ? .max : 1, 0)
-        case 126 where flags.isSubset(of: [.shift, .command]): if !toEnd, !isShift, page.cursor?.row ?? 0 == 0 { b.onLeaveUp() } else { move(toEnd ? .min : -1, 0) }
+        case 126 where flags.isSubset(of: [.shift, .command]): if !toEnd, !isShift, page.cursor?.row ?? 0 == 0 { if !event.isARepeat { b.onLeaveUp() } } else { move(toEnd ? .min : -1, 0) }
         case 124 where flags.isSubset(of: [.shift, .command]): move(0, toEnd ? .max : 1)
         case 123 where flags.isSubset(of: [.shift, .command]): move(0, toEnd ? .min : -1)
         case 121: move(height, 0)
@@ -429,15 +489,17 @@ extension NSImage {
         case 119: move(.max, 0)
         case 115: move(.min, 0)
         case 48: move(0, isShift ? -1 : 1)
-        case 36, 76: grid.edit()
-        case 49: b.showsDetails.toggle()
-        case 53: if b.isDraft, b.pending != nil { b.takeBack() } else if page.anchor != nil { page.anchor = nil } else if b.showsDetails { b.showsDetails = false } else if b.isBusy { b.stop() } else { page.cursor = nil }
+        // Held down, these would go on and on.
+        case 36, 49, 51, 76, 117: if !event.isARepeat { if event.keyCode == 49 { b.showsDetails.toggle() } else if [51, 117].contains(event.keyCode) { grid.deleteChosen() } else { grid.edit() } }
+        case 53: if b.isSlow { b.stop() } else if page.anchor != nil { page.anchor = nil } else if !b.waiting.isEmpty { b.takeBackLast() } else if b.showsDetails { b.showsDetails = false } else if b.isBusy { b.stop() } else { page.cursor = nil }
         default: if flags.contains(.command) || flags.contains(.control) { super.keyDown(with: event) }
         }
     }
     @objc func copy(_ sender: Any?) { grid.copyChosen() }
+    /// ⌘Z takes back what isn't saved yet, one step at a time.
+    @objc func undo(_ sender: Any?) { grid.browser?.takeBackLast() }
     override func selectAll(_ sender: Any?) { grid.chooseAll() }
-    func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action == #selector(copy(_:)) ? grid.chosen != nil : true }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action == #selector(copy(_:)) ? grid.chosen != nil : item.action == #selector(undo(_:)) ? grid.browser?.waiting.isEmpty == false : true }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityLabel() -> String? { grid.page?.table?.name ?? "Result" }
@@ -494,6 +556,7 @@ extension NSImage {
 
     private func edge(_ x: Double) -> Int? { (1..<max(1, grid.edges.count)).first { abs(grid.edges[$0] - x) < 5 }.map { $0 - 1 } }
     override func updateTrackingAreas() { super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)) }
+    override func scrollWheel(with event: NSEvent) { grid.scroll.scrollWheel(with: event) }
     override func mouseMoved(with event: NSEvent) { let x = convert(event.locationInWindow, from: nil).x; hover(grid.column(at: x)); (edge(x) == nil ? NSCursor.arrow : .resizeLeftRight).set() }
     override func mouseExited(with event: NSEvent) { hover(nil); NSCursor.arrow.set() }
     private func hover(_ c: Int?) { if c != hovered { hovered = c; needsDisplay = true } }
@@ -505,6 +568,9 @@ extension NSImage {
     override func mouseDragged(with event: NSEvent) {
         guard let p = pressed, let page = grid.page else { return }
         let x = Double(convert(event.locationInWindow, from: nil).x); if abs(x - p.x) > 3 { hasMoved = true }
+        guard page.columns.indices.contains(p.column) else { pressed = nil; return }
+        // Columns that share the free room would take it back at once, and the edge would stay where it is.
+        if p.isEdge, hasMoved, grid.edges.count == page.columns.count + 1 { for i in 0..<p.column where page.widths[page.columns[i].name] == nil { page.widths[page.columns[i].name] = grid.edges[i + 1] - grid.edges[i] } }
         if p.isEdge, hasMoved { page.widths[page.columns[p.column].name] = max(40, (p.width + x - p.x).rounded()) }
     }
     override func mouseUp(with event: NSEvent) { if let p = pressed, !p.isEdge, !hasMoved, let page = grid.page, page.columns.indices.contains(p.column) { grid.browser?.sort(by: page.columns[p.column].name) }; pressed = nil }
@@ -522,6 +588,7 @@ extension NSImage {
 
 @MainActor final class GridGutter: NSView {
     private unowned let grid: GridView
+    private let pull = Pull()
     init(_ grid: GridView) { self.grid = grid; super.init(frame: .zero); wantsLayer = true; clipsToBounds = true }
     required init?(coder: NSCoder) { fatalError("not used") }
     override var isFlipped: Bool { true }
@@ -532,13 +599,16 @@ extension NSImage {
         let first = max(0, Int(dirty.minY / h)), last = min(page.rows.count - 1, Int(dirty.maxY / h)), chosen = grid.chosen
         guard first <= last else { return }
         for r in first...last {
-            let isOn = chosen?.rows.contains(r) == true, words = NSAttributedString(string: "\(r + 1)", attributes: [.font: s.small, .foregroundColor: isOn ? s.text : s.faint]), size = words.size()
+            let isOn = chosen?.rows.contains(r) == true, words = NSAttributedString(string: "\(r + 1)", attributes: [.font: s.small, .foregroundColor: isOn ? s.text : s.muted]), size = words.size()
             words.draw(at: NSPoint(x: bounds.width - size.width - 8, y: Double(r) * h + ((h - size.height) / 2).rounded()))
         }
     }
+    override func scrollWheel(with event: NSEvent) { grid.scroll.scrollWheel(with: event) }
     private func row(_ event: NSEvent) -> Int? { let y = convert(event.locationInWindow, from: nil).y; return y < 0 ? nil : min(Int(y / grid.style.row), (grid.page?.rows.count ?? 0) - 1) }
     override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(grid.rows); if let r = row(event) { grid.chooseRow(r, extend: event.modifierFlags.contains(.shift)) } }
-    override func mouseDragged(with event: NSEvent) { if let r = row(event) { grid.chooseRow(r, extend: true) } }
+    override func mouseDragged(with event: NSEvent) { pull.go(event, in: self) { [weak self] e in if let self, let r = row(e) { grid.chooseRow(r, extend: true) } } }
+    override func mouseUp(with event: NSEvent) { letGo() }
+    func letGo() { pull.end() }
     override func menu(for event: NSEvent) -> NSMenu? { guard let r = row(event), r >= 0 else { return nil }; window?.makeFirstResponder(grid.rows); if grid.chosen?.rows.contains(r) != true { grid.chooseRow(r) }; return grid.menu(for: GridPlace(row: r, column: grid.page?.cursor?.column ?? 0)) }
 }
 
@@ -546,20 +616,26 @@ extension NSImage {
 
 /// Sits right over its cell and grows with what is in it.
 @MainActor final class CellEditor: NSView, NSTextViewDelegate {
-    private let field: NSTextView, scroll = NSScrollView(), cell: NSRect, around: NSRect, style: GridStyle
-    private var onDone: ((String?, Bool) -> Void)?
+    /// Where the keyboard goes afterwards.
+    enum Way { case stay, left, right, elsewhere }
+    private let field: KeyTextView, scroll = NSScrollView(), style: GridStyle, isRight: Bool
+    private var cell: NSRect, around: NSRect, rest = 0.0
+    private var onDone: ((String?, Way) -> Void)?
 
-    init(_ text: String, font: NSFont, style: GridStyle, cell: NSRect, in around: NSRect, onDone: @escaping (String?, Bool) -> Void) {
+    init(_ text: String, font: NSFont, style: GridStyle, isRight: Bool, cell: NSRect, in around: NSRect, onDone: @escaping (String?, Way) -> Void) {
         let storage = NSTextStorage(), layout = NSLayoutManager(), container = NSTextContainer(size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
         storage.addLayoutManager(layout); layout.addTextContainer(container)
-        field = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20), textContainer: container); self.cell = cell; self.around = around; self.style = style; self.onDone = onDone
+        field = KeyTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20), textContainer: container); self.cell = cell; self.around = around; self.style = style; self.isRight = isRight; self.onDone = onDone
         super.init(frame: cell)
         wantsLayer = true; layer?.backgroundColor = style.theme.raised.ns.cgColor; layer?.cornerRadius = 5; layer?.borderWidth = 1.5; layer?.borderColor = style.link.cgColor
         shadow = NSShadow(); layer?.shadowColor = .black; layer?.shadowOpacity = 0.28; layer?.shadowRadius = 10; layer?.shadowOffset = CGSize(width: 0, height: 3)
         field.delegate = self; field.isRichText = false; field.allowsUndo = true; field.font = font; field.textColor = style.text; field.drawsBackground = false; field.insertionPointColor = style.theme.cursor.ns; field.selectedTextAttributes = [.backgroundColor: style.theme.selection.ns]
         field.isAutomaticQuoteSubstitutionEnabled = false; field.isAutomaticDashSubstitutionEnabled = false; field.isAutomaticTextReplacementEnabled = false; field.isAutomaticSpellingCorrectionEnabled = false; field.isContinuousSpellCheckingEnabled = false
-        field.isVerticallyResizable = true; field.isHorizontallyResizable = false; field.autoresizingMask = [.width]; container.widthTracksTextView = true; container.lineFragmentPadding = 0; field.textContainerInset = NSSize(width: 9, height: 5)
+        field.isVerticallyResizable = true; field.isHorizontallyResizable = false; field.autoresizingMask = [.width]; container.widthTracksTextView = true; container.lineFragmentPadding = 0; field.alignment = isRight ? .right : .left
         field.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude); field.string = text
+        // The words stay exactly where they were. A text view leaves out half points, so those move the whole view.
+        layout.ensureLayout(for: container); let y = max(2, GridRows.baseline(style, cell.height) + 0.5 - (layout.numberOfGlyphs == 0 ? layout.defaultBaselineOffset(for: font) : layout.location(forGlyphAt: 0).y))
+        field.textContainerInset = NSSize(width: GridRows.inset, height: y.rounded(.down)); rest = y - y.rounded(.down)
         scroll.documentView = field; scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; addSubview(scroll)
         fit()
     }
@@ -567,26 +643,29 @@ extension NSImage {
     override var isFlipped: Bool { true }
 
     func begin() { window?.makeFirstResponder(field); field.selectAll(nil) }
+    var hasKeyboard: Bool { window?.firstResponder === field }
+    func move(to cell: NSRect, in around: NSRect) { self.cell = cell; self.around = around; fit() }
     var text: String { get { field.string } set { field.string = newValue; fit() } }
 
     private func fit() {
         let needed = (field.string as NSString).size(withAttributes: [.font: field.font!]), isLong = field.string.contains("\n") || needed.width + 22 > max(cell.width, 220)
-        let width = min(around.width - 12, isLong ? max(cell.width, min(520, needed.width + 34)) : max(cell.width, 180))
+        let width = min(around.width - 12, isLong ? max(cell.width, min(520, needed.width + 34)) : isRight ? max(cell.width, needed.width + 26) : max(cell.width, 180)), start = isRight ? cell.maxX - width : cell.minX
         scroll.frame = NSRect(x: 0, y: 0, width: width, height: 10); field.setFrameSize(NSSize(width: width, height: field.frame.height)); field.layoutManager!.ensureLayout(for: field.textContainer!)
-        let height = min(max(60, min(300, around.height - 12)), max(cell.height, field.layoutManager!.usedRect(for: field.textContainer!).height + 12))
-        frame = NSRect(x: max(around.minX + 6, min(cell.minX, around.maxX - width - 6)), y: max(around.minY + 2, min(cell.minY - 0.5, around.maxY - height - 6)), width: width, height: height)
-        scroll.frame = bounds
+        let height = min(max(60, min(300, around.height - 12)), max(cell.height, field.layoutManager!.usedRect(for: field.textContainer!).height + 2 * field.textContainerInset.height + rest))
+        frame = NSRect(x: max(min(around.minX + 6, max(around.minX, start)), min(start, max(around.maxX - width - 6, min(start, around.maxX - width)))), y: max(around.minY + 2, min(cell.minY - 0.5, around.maxY - height - 6)), width: width, height: height)
+        scroll.frame = NSRect(x: 0, y: rest, width: width, height: height - rest)
     }
     func textDidChange(_ notification: Notification) { fit() }
     func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(insertNewline(_:)): if NSApp.currentEvent.map({ $0.type == .keyDown && !$0.modifierFlags.isDisjoint(with: [.shift, .option]) }) == true { field.insertText("\n", replacementRange: field.selectedRange()) } else { finish(keep: true, isByKey: true) }; return true
+        case #selector(insertNewline(_:)): if field.wantsNewLine { field.insertText("\n", replacementRange: field.selectedRange()) } else if !field.isHeld { finish(keep: true, .stay) }; return true
         case #selector(insertLineBreak(_:)), #selector(insertNewlineIgnoringFieldEditor(_:)): field.insertText("\n", replacementRange: field.selectedRange()); return true
-        case #selector(insertTab(_:)): finish(keep: true, isByKey: true); return true
-        case #selector(cancelOperation(_:)): finish(keep: false, isByKey: true); return true
+        case #selector(insertTab(_:)): finish(keep: true, .right); return true
+        case #selector(insertBacktab(_:)): finish(keep: true, .left); return true
+        case #selector(cancelOperation(_:)): finish(keep: false, .stay); return true
         default: return false
         }
     }
-    func textDidEndEditing(_ notification: Notification) { finish(keep: true, isByKey: false) }
-    func finish(keep: Bool, isByKey: Bool) { guard let done = onDone else { return }; onDone = nil; done(keep ? field.string : nil, isByKey) }
+    func textDidEndEditing(_ notification: Notification) { finish(keep: true, .elsewhere) }
+    func finish(keep: Bool, _ way: Way) { guard let done = onDone else { return }; onDone = nil; done(keep ? field.string : nil, way) }
 }

@@ -84,11 +84,18 @@ final class Postgres: @unchecked Sendable {
         var isTooSlow: Bool { code == "57014" && !wasStopped }
         /// Codes of our own, about changes that have to hit one certain row.
         static let gone = "row gone", changed = "row changed", several = "several rows"
+        /// Stopped before it was even sent.
+        static let stopped = Problem(text: "Stopped.", code: "not sent", wasStopped: true)
+        var wasSent: Bool { code != Problem.stopped.code }
         static let isBroken = Problem(text: "Something in the open transaction failed. Roll it back first.", code: "25P02")
     }
     enum Transaction: Sendable { case none, open, failed }
 
-    private struct State { var link: OpaquePointer?, canceller: OpaquePointer?, transaction = Transaction.none, running = 0, stopped = 0, isClosing = false }
+    private struct State { var link: OpaquePointer?, canceller: OpaquePointer?, transaction = Transaction.none, running = 0, stopped = 0, isClosing = false
+        /// Most things take several steps. These are about all of them together.
+        var work = 0, stoppedWork = 0
+        var isStopped: Bool { work != 0 && work == stoppedWork }
+    }
     private let library: PostgresLibrary
     private let queue = DispatchQueue(label: "linger.postgres", qos: .userInitiated)
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
@@ -101,10 +108,16 @@ final class Postgres: @unchecked Sendable {
 
     var transaction: Transaction { state.withLockUnchecked { $0.transaction } }
     var isOpen: Bool { state.withLockUnchecked { $0.link != nil && !$0.isClosing } }
-    var isBusy: Bool { state.withLockUnchecked { $0.running != 0 } }
+    var isBusy: Bool { state.withLockUnchecked { $0.work != 0 } }
 
     private func work<T: Sendable>(_ body: @escaping @Sendable () -> Result<T, Problem>) async throws(Problem) -> T {
-        let r: Result<T, Problem> = await withCheckedContinuation { done in queue.async { done.resume(returning: body()) } }
+        let r: Result<T, Problem> = await withCheckedContinuation { done in
+            queue.async { [self] in
+                let number = Self.numbers.withLock { $0 += 1; return $0 }
+                state.withLockUnchecked { $0.work = number }; let r = body(); state.withLockUnchecked { $0.work = 0 }
+                done.resume(returning: r)
+            }
+        }
         return try r.get()
     }
 
@@ -158,9 +171,9 @@ final class Postgres: @unchecked Sendable {
         if let link { library.finish(link) }
     }
 
-    /// Stops what is running. Does nothing when nothing is.
+    /// Stops what is going on: the step that is running, and those that would come after it. Does nothing when nothing is.
     func stop() {
-        let number = state.withLockUnchecked { s in s.stopped = s.running; return s.running }
+        let number = state.withLockUnchecked { s in s.stopped = s.running; s.stoppedWork = s.work; return s.running }
         guard number != 0 else { return }
         DispatchQueue.global(qos: .userInitiated).async { [self] in cancel(number) }
         // The server doesn't answer any more, so nothing can be stopped politely.
@@ -179,9 +192,9 @@ final class Postgres: @unchecked Sendable {
     /// Runs one statement, and nothing around it. It always goes to its end, also when only the first `limit` rows are kept: stopping it would undo what it does.
     func run(_ sql: String, limit: Int = .max) async throws(Problem) -> Answer { try await work { [self] in one(sql, limit) } }
     /// The server takes exactly one statement this way, so nothing can hide behind it.
-    private func one(_ sql: String, _ limit: Int, mayStop: Bool = false) -> Result<Answer, Problem> { begin { $0.sendOne($1, sql, 0, nil, nil, nil, nil, 0) } rest: { read($0, limit: limit, mayStop: mayStop) } }
-    /// Some of our own, in one step.
-    private func tell(_ sql: String) -> Result<Answer, Problem> { begin { $0.send($1, sql) } rest: { read($0, limit: .max) } }
+    private func one(_ sql: String, _ limit: Int, mayStop: Bool = false) -> Result<Answer, Problem> { begin(false) { $0.sendOne($1, sql, 0, nil, nil, nil, nil, 0) } rest: { read($0, limit: limit, mayStop: mayStop) } }
+    /// Some of our own, in one step. `isLast`: it ends what was begun, so it happens also when someone has stopped the rest.
+    private func tell(_ sql: String, isLast: Bool = false) -> Result<Answer, Problem> { begin(isLast) { $0.send($1, sql) } rest: { read($0, limit: .max) } }
     private static let keep = "release savepoint linger_run", undo = "rollback to savepoint linger_run; release savepoint linger_run"
 
     /// Someone's own statement that only reads. The server makes sure of that: with anything else, 25006 comes back and nothing has happened.
@@ -193,7 +206,7 @@ final class Postgres: @unchecked Sendable {
             guard case .success = start else { return start }
             let r = one(sql, limit, mayStop: true)
             // It can have been stopped because there was enough, and then this part of the transaction is over.
-            if isOpen { let isWhole = transaction == .open; _ = tell(isInside ? (isWhole ? Self.keep : Self.undo) : isWhole && keeps ? "commit" : "rollback") }
+            if isOpen { let isWhole = transaction == .open; _ = tell(isInside ? (isWhole ? Self.keep : Self.undo) : isWhole && keeps ? "commit" : "rollback", isLast: true) }
             return r
         }
     }
@@ -206,7 +219,7 @@ final class Postgres: @unchecked Sendable {
             let start = tell("savepoint linger_run"); guard case .success = start else { return start }
             let r = one(sql, limit)
             guard isOpen, transaction != .none else { return r }
-            if case .failure(let p) = tell(transaction == .open ? Self.keep : Self.undo), case .success = r { return .failure(p) }
+            if case .failure(let p) = tell(transaction == .open ? Self.keep : Self.undo, isLast: true), case .success = r { return .failure(p) }
             return r
         }
     }
@@ -217,14 +230,14 @@ final class Postgres: @unchecked Sendable {
     func edit(_ all: [Edit], patience: Double = 10) async throws(Problem) -> [Answer] {
         try await work { [self] in
             guard transaction != .failed else { return .failure(.isBroken) }
-            let isInside = transaction == .open; var done: [Answer] = [], start = isInside ? "savepoint linger_run" : "begin; set local lock_timeout = \(Int(patience * 1000))"
+            let isInside = transaction == .open; var done: [Answer] = [], hasBegun = false, start = isInside ? "savepoint linger_run" : "begin; set local lock_timeout = \(Int(patience * 1000))"
             func none(_ n: Int) -> Problem { n == 0 ? Problem(text: "This row isn’t there any more.", code: Problem.gone) : Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
             func make(_ e: Edit) -> Result<Answer, Problem> {
                 let first = [start, e.check ?? ""].filter { !$0.isEmpty }.joined(separator: "; "); start = ""
                 if !first.isEmpty {
                     switch tell(first) {
-                    case .failure(var p): p.position = nil; return .failure(p)
-                    case .success(let a): if e.check != nil { guard a.rows.count == 1 else { return .failure(none(a.rows.count)) }; if a.rows[0] != e.expected { return .failure(Problem(text: "Someone has changed this meanwhile.", code: Problem.changed, found: a.rows[0])) } }
+                    case .failure(var p): p.position = nil; hasBegun = hasBegun || p.wasSent; return .failure(p)
+                    case .success(let a): hasBegun = true; if e.check != nil { guard a.rows.count == 1 else { return .failure(none(a.rows.count)) }; if a.rows[0] != e.expected { return .failure(Problem(text: "Someone has changed this meanwhile.", code: Problem.changed, found: a.rows[0])) } }
                     }
                 }
                 return one(e.sql, .max).flatMap { a in let n = a.command.split(separator: " ").last.flatMap { Int($0) } ?? 0; return n == 1 ? .success(a) : .failure(none(n)) }
@@ -233,13 +246,16 @@ final class Postgres: @unchecked Sendable {
                 switch make(e) {
                 case .success(let a): done.append(a)
                 case .failure(var p):
-                    if isOpen { _ = tell(isInside ? Self.undo : "rollback") }
+                    if isOpen, hasBegun { _ = tell(isInside ? Self.undo : "rollback", isLast: true) }
                     if p.code == "55P03" { p = Problem(text: "Someone else is changing this row right now. Try again in a moment.", code: p.code) }
                     p.index = i; return .failure(p)
                 }
             }
+            guard !all.isEmpty else { return .success([]) }
+            // From here on there is no way back, so this is the last moment to stop.
+            if state.withLockUnchecked({ $0.isStopped }) { _ = tell(isInside ? Self.undo : "rollback", isLast: true); return .failure(.stopped) }
             // Some rules are only checked here, and then nothing is kept.
-            if !all.isEmpty, case .failure(var p) = tell(isInside ? Self.keep : "commit") { p.isUnknown = p.isLost && !isInside; return .failure(p) }
+            if case .failure(var p) = tell(isInside ? Self.keep : "commit", isLast: true) { p.isUnknown = p.isLost && !isInside; return .failure(p) }
             return .success(done)
         }
     }
@@ -253,15 +269,16 @@ final class Postgres: @unchecked Sendable {
             let r = tell(start + sql + (isInside ? "\n; rollback to linger_look; release linger_look" : "\n; commit"))
             guard case .failure(var problem) = r else { return r }
             if let p = problem.position { problem.position = p - start.count }
-            if !problem.isLost { _ = tell(isInside ? "rollback to linger_look; release linger_look" : "rollback") }
+            if !problem.isLost, problem.wasSent { _ = tell(isInside ? "rollback to linger_look; release linger_look" : "rollback", isLast: true) }
             return .failure(problem)
         }
     }
 
     private static let numbers = OSAllocatedUnfairLock(initialState: 0)
 
-    private func begin(_ send: (PostgresLibrary, OpaquePointer) -> Int32, rest: (OpaquePointer) -> Result<Answer, Problem>) -> Result<Answer, Problem> {
+    private func begin(_ isLast: Bool, _ send: (PostgresLibrary, OpaquePointer) -> Int32, rest: (OpaquePointer) -> Result<Answer, Problem>) -> Result<Answer, Problem> {
         let number = Self.numbers.withLock { $0 += 1; return $0 }
+        if !isLast, state.withLockUnchecked({ $0.isStopped }) { return .failure(.stopped) }
         guard let link = state.withLockUnchecked({ s -> OpaquePointer? in if s.isClosing { return nil }; if s.link != nil { s.running = number }; return s.link }) else { return .failure(Problem(text: "There is no connection.", isLost: true)) }
         notes = []; let start = Date()
         var r: Result<Answer, Problem> = send(library, link) == 1 ? rest(link) : .failure(Problem(text: Self.reason(library.errorMessage(link).map { String(cString: $0) } ?? "")))
@@ -325,7 +342,7 @@ final class Postgres: @unchecked Sendable {
         try await work { [self] in
             guard transaction != .failed else { return .failure(.isBroken) }
             let isInside = transaction == .open, start = (isInside ? "savepoint linger_look" : "begin read only") + "; copy (", l = library
-            let r = begin { $0.send($1, start + sql + "\n) to stdout (format csv, header)") } rest: { link in
+            let r = begin(false) { $0.send($1, start + sql + "\n) to stdout (format csv, header)") } rest: { link in
                 var count = 0, problem: Problem?
                 while let r = l.next(link) {
                     defer { l.clear(r) }
@@ -352,7 +369,8 @@ final class Postgres: @unchecked Sendable {
                 var a = Answer(); a.command = "\(max(0, count - 1))"
                 return problem.map { .failure($0) } ?? .success(a)
             }
-            if isOpen { _ = tell(isInside ? "rollback to linger_look; release linger_look" : "rollback") }
+            if case .failure(let p) = r, !p.wasSent { return .failure(p) }
+            if isOpen { _ = tell(isInside ? "rollback to linger_look; release linger_look" : "rollback", isLast: true) }
             return r.map { Int($0.command) ?? 0 }
         }
     }

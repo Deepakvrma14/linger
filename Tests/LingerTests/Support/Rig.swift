@@ -78,8 +78,8 @@ import Vision
 
     /// A key as the window gets it from the Mac.
     func key(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], isRepeat: Bool = false, to other: NSWindow? = nil) {
-        let w = other ?? window
-        w.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: code)!)
+        let w = other ?? window, e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: code)!
+        w.sendEvent(e)
     }
     func press(_ text: String, to other: NSWindow? = nil) async { for c in text { key(String(c), c == "\r" ? 36 : c == "1" ? 18 : c == "2" ? 19 : 3, to: other); await pause(0.01) } }
     /// Where the keyboard is.

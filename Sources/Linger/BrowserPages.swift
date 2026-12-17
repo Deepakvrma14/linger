@@ -25,7 +25,7 @@ struct DetailsPanel: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(p.columns.enumerated()), id: \.offset) { i, column in
-                            if p.rows[c.row].indices.contains(i) { FieldView(browser: browser, column: column, value: p.rows[c.row][i], place: GridPlace(row: c.row, column: i), isChosen: i == c.column && p.anchor == nil, edit: { edit(column.name) }).id(i) }
+                            if p.rows[c.row].indices.contains(i) { FieldView(browser: browser, column: column, old: p.rows[c.row][i], place: GridPlace(row: c.row, column: i), isChosen: i == c.column && p.anchor == nil, changed: browser.changed[GridPlace(row: c.row, column: i)], edit: { edit(column.name) }).id(i) }
                         }
                         if !browser.references.isEmpty { PointsHere(browser: browser) }
                     }
@@ -38,7 +38,11 @@ struct DetailsPanel: View {
 }
 
 private struct FieldView: View {
-    let browser: Browser, column: GridColumn, value: String?, place: GridPlace, isChosen: Bool, edit: () -> Void
+    let browser: Browser, column: GridColumn, old: String?, place: GridPlace, isChosen: Bool
+    /// What it will be once it is saved.
+    let changed: String??
+    let edit: () -> Void
+    private var value: String? { changed ?? old }
     @Environment(\.theme) private var theme
     @State private var isHovered = false
     private static let most = 20_000
@@ -61,7 +65,7 @@ private struct FieldView: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 5)
-        .background(theme.text.color.opacity(isChosen ? 0.06 : 0))
+        .background(changed == nil ? theme.text.color.opacity(isChosen ? 0.06 : 0) : theme.working.color.opacity(isChosen ? 0.24 : 0.16))
         .contentShape(Rectangle()).onHover { isHovered = $0 }
     }
 

@@ -6,20 +6,22 @@ import SwiftUI
 @MainActor final class BrowserView: NSView {
     let model: Model, grid: GridView, field: SQLField
     private let steps: NSHostingView<AnyView>, more: NSHostingView<AnyView>, message: NSHostingView<AnyView>, cover: NSHostingView<AnyView>, empty: NSHostingView<AnyView>
-    let tools: NSHostingView<AnyView>, details: NSHostingView<AnyView>
+    let tools: NSHostingView<AnyView>, details: NSHostingView<AnyView>, bar: NSHostingView<AnyView>
     private let state = ToolState(), edge = NSView()
     private(set) var browser: Browser?
     private var watch: Watch?
-    private static let toolsHeight = 38.0, detailsWidth = 320.0
+    private static let toolsHeight = 38.0, detailsWidth = 320.0, barHeight = 42.0
+    /// Whose rows were on screen last.
+    private var table: UInt32?
 
     init(model: Model) {
         self.model = model; grid = GridView(model: model); field = SQLField(model: model)
         func host() -> NSHostingView<AnyView> { let v = NSHostingView(rootView: AnyView(EmptyView())); v.sizingOptions = []; v.safeAreaRegions = []; return v }
-        steps = host(); more = host(); message = host(); cover = host(); empty = host(); tools = host(); details = host()
+        steps = host(); more = host(); message = host(); cover = host(); empty = host(); tools = host(); details = host(); bar = host()
         super.init(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         wantsLayer = true; clipsToBounds = true; edge.wantsLayer = true
-        for v in [steps, field, more, message, tools, grid, empty, details, edge, cover] as [NSView] { addSubview(v) }
-        field.onHeight = { [weak self] in self?.needsLayout = true }
+        for v in [steps, field, more, message, tools, grid, empty, details, edge, cover, bar] as [NSView] { addSubview(v) }
+        field.onHeight = { [weak self] in self?.needsLayout = true }; field.onRun = { [weak self] in self?.grid.finishEditing() }
         field.onLeave = { [weak self] in self?.grid.chooseFirst(); self?.focusRows() }; field.onFocus = { [weak self] in self?.wasInField = true }; grid.rows.onFocus = { [weak self] in self?.wasInField = false }
     }
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -31,18 +33,19 @@ import SwiftUI
         grid.show(b); field.show(b)
         guard let b else { watch?.end(); return }
         b.onWrite = { [weak self] in self?.focusField() }; b.onLeaveUp = { [weak self] in self?.focusField() }
-        b.onShow = { [weak self, weak b] in DispatchQueue.main.async { if let self, b === self.browser, !self.isInTools { self.focusRows() } } }
+        b.onShow = { [weak self, weak b] since in DispatchQueue.main.async { if let self, b === self.browser { self.takeKeyboard(since) } } }
+        b.onLeave = { [weak self, weak b] in if let self, b === self.browser { self.grid.finishEditing() } }
         b.onFilter = { [weak self] in self?.state.filter = .init(column: $0) }
         func put(_ v: NSHostingView<AnyView>, _ view: some View) { v.rootView = AnyView(view.frame(maxWidth: .infinity, maxHeight: .infinity).modifier(Themed(model: model))) }
         put(steps, Steps(browser: b)); put(more, MoreButtons(model: model, browser: b)); put(message, MessageLine(browser: b)); put(tools, Tools(browser: b, state: state) { [weak self] in self?.focusRows() })
-        put(details, DetailsPanel(browser: b, edit: { [weak self] in self?.edit($0) })); put(cover, Cover(model: model, browser: b)); put(empty, NoRows(browser: b))
+        put(details, DetailsPanel(browser: b, edit: { [weak self] in self?.edit($0) })); put(cover, Cover(model: model, browser: b)); put(empty, NoRows(browser: b)); put(bar, BottomBar(browser: b) { [weak self] in self?.saveChanges() })
         watch?.end(); watch = Watch { [weak self] in self?.look() }
     }
 
     /// Reads everything the arrangement depends on.
     private func look() {
         guard let b = browser else { return }
-        _ = (b.problem, b.remark, b.isInTransaction, b.phase, b.page.showsStructure, b.page.rows.isEmpty, b.page.columns.isEmpty, b.page.sql, b.showsDetails, model.theme.id)
+        _ = (b.problem, b.remark?.text, b.saving, b.waiting.isEmpty, b.isInTransaction, b.phase, b.page.showsStructure, b.page.rows.isEmpty, b.page.columns.isEmpty, b.page.sql, b.showsDetails, model.theme.id)
         layer?.backgroundColor = model.theme.terminal.ns.cgColor; edge.layer?.backgroundColor = model.theme.hairline.ns.cgColor
         needsLayout = true
     }
@@ -50,12 +53,15 @@ import SwiftUI
     override func layout() {
         super.layout()
         guard let b = browser else { return }
-        let w = bounds.width, h = bounds.height, bar = field.height
-        steps.frame = NSRect(x: 8, y: 8, width: 58, height: 34); field.frame = NSRect(x: 70, y: 8, width: max(100, w - 70 - 72), height: bar); more.frame = NSRect(x: w - 68, y: 8, width: 60, height: 34)
-        var y = 8 + bar + 4
+        let w = bounds.width, hasBar = (!b.waiting.isEmpty || b.remark != nil) && b.phase == .open, h = bounds.height - (hasBar ? Self.barHeight : 0), line = field.height
+        // It takes its place at the bottom, so nothing above it moves. A cell that would be under it comes into view again.
+        if bar.isHidden == hasBar { bar.isHidden = !hasBar; if hasBar { DispatchQueue.main.async { [weak self] in self?.grid.reveal() } } }
+        bar.frame = NSRect(x: 0, y: h, width: w, height: Self.barHeight)
+        steps.frame = NSRect(x: 8, y: 8, width: 58, height: 34); field.frame = NSRect(x: 70, y: 8, width: max(100, w - 70 - 72), height: line); more.frame = NSRect(x: w - 68, y: 8, width: 60, height: 34)
+        var y = 8 + line + 4
         let words = MessageLine.height(b, width: w); message.isHidden = words == 0; message.frame = NSRect(x: 0, y: y, width: w, height: words); y += words
         let hasPage = !b.page.sql.isEmpty && b.phase == .open
-        tools.isHidden = !hasPage; tools.frame = NSRect(x: 0, y: y, width: w, height: Self.toolsHeight); if state.isNarrow != (w < 640) { state.isNarrow = w < 640 }
+        tools.isHidden = !hasPage; tools.frame = NSRect(x: 0, y: y, width: w, height: Self.toolsHeight); let room: ToolState.Room = w < 440 ? .tiny : w < 640 ? .narrow : .wide; if state.room != room { state.room = room }
         let top = hasPage ? y + Self.toolsHeight : y + 4
         let showsRows = hasPage && !b.page.showsStructure, side = showsRows && b.showsDetails ? min(Self.detailsWidth, (w * 0.45).rounded()) : 0
         grid.isHidden = !showsRows; grid.frame = NSRect(x: 0, y: top, width: w - side, height: max(0, h - top))
@@ -66,14 +72,31 @@ import SwiftUI
 
     // MARK: The keyboard
 
-    func focusRows() { guard let window, !isHidden else { return }; if let b = browser, b.page.rows.isEmpty || b.page.showsStructure { window.makeFirstResponder(b.page.sql.isEmpty ? field.text : grid.rows) } else { window.makeFirstResponder(grid.rows) } }
-    /// Someone is typing in the search field, which shows something else at every pause.
+    func focusRows() {
+        guard let window, !isHidden else { return }
+        guard let b = browser, b.page.sql.isEmpty else { window.makeFirstResponder(grid.rows); return }
+        // Nothing is shown yet, and nobody has asked for the line either. So finding a table can still take the keyboard.
+        let isWanted = b.isBeingWritten; window.makeFirstResponder(field.text); b.isBeingWritten = isWanted
+    }
+    /// After a click, the keyboard goes to the rows. Whoever has begun to write somewhere else since then is left alone.
+    private func takeKeyboard(_ since: Date) {
+        let now = browser?.page.table?.id, isSame = now == table, writer = window?.firstResponder as? NSText; table = now
+        guard model.panel == nil, grid.editor == nil else { return }
+        // The search field shows something else at every pause, and the typing goes on.
+        if isInTools, isSame { return }
+        if writer === field.text, let at = field.focusedAt, at > since { return }
+        if let writer, writer !== field.text, !writer.isDescendant(of: self), !writer.string.isEmpty { return }
+        focusRows()
+    }
     private var isInTools: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: tools) == true }
     /// Back to where it was, for example after ⌘K.
     func focus() { if wasInField, browser?.isDraft == true { focusField() } else { focusRows() } }
     private var wasInField = false
     func focusField() { guard let window, !isHidden else { return }; window.makeFirstResponder(field.text) }
-    func focusSearch() { state.searches += 1 }
+    func focusSearch() { browser?.page.showsStructure = false; state.searches += 1 }
+    /// Also what is still being written in a cell.
+    func saveChanges() { grid.finishEditing(); browser?.save() }
+    var hasChanges: Bool { browser?.waiting.isEmpty == false || grid.editor != nil }
     private func edit(_ column: String) { guard let p = browser?.page, let r = p.cursor?.row, let c = p.columns.firstIndex(where: { $0.name == column }) else { return }; grid.choose(GridPlace(row: r, column: c)); window?.makeFirstResponder(grid.rows); DispatchQueue.main.async { self.grid.edit() } }
     /// What the keyboard is in belongs to the database.
     var hasFocus: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) == true }
@@ -83,14 +106,18 @@ private struct Themed: ViewModifier { let model: Model; func body(content: Conte
 
 /// What is being typed in the tools, kept outside of them so that keys and menus can reach it.
 @MainActor @Observable final class ToolState {
-    struct Filter: Equatable { var column: String; var index: Int?; var test = Condition.Test.is; var value = "" }
+    /// `old`: the one that is being changed.
+    struct Filter: Equatable { var column: String; var old: Condition?; var test = Condition.Test.is; var value = "" }
     var filter: Filter?
     var search = ""
     var searches = 0
     /// What the field has asked for last. Its answer mustn't undo what was typed since.
     @ObservationIgnored var asked: String?
-    /// There isn't room for everything.
-    var isNarrow = false
+    /// Someone is searching, so the field is there even where it is only a button otherwise.
+    var isSearching = false
+    enum Room { case tiny, narrow, wide }
+    /// There isn't always room for everything. The name of the table always comes first.
+    var room = Room.wide
 }
 
 // MARK: The line on top
@@ -123,14 +150,14 @@ private struct MoreButtons: View {
     }
 }
 
-/// What went wrong, what was done, or that something is still open.
+/// What went wrong, or that something is still going on.
 struct MessageLine: View {
     let browser: Browser
     @Environment(\.theme) private var theme
 
     static func height(_ b: Browser, width: Double) -> Double {
         if let p = b.problem { let lines = [p.text, p.detail, p.hint].compactMap(\.self).reduce(0) { $0 + min(3, Int(Double($1.count) * 6.6 / max(200, width - 60)) + 1) }; return Double(lines) * 17 + 13 }
-        return b.remark != nil || b.isInTransaction || b.isTransactionBroken ? 30 : 0
+        return b.saving != nil || b.isInTransaction || b.isTransactionBroken ? 30 : 0
     }
 
     var body: some View {
@@ -143,10 +170,10 @@ struct MessageLine: View {
                     if let h = p.hint { Text(h).foregroundStyle(theme.muted.color).lineLimit(3) }
                 }
                 .textSelection(.enabled)
-            } else if let r = browser.remark {
-                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(theme.done.color)
-                Text(r.text).foregroundStyle(theme.text.color).lineLimit(1).help(r.text)
-                if let b = r.button { Button(b) { browser.act() }.buttonStyle(WordButton()) }
+            } else if let file = browser.saving {
+                ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 12, height: 12)
+                Text("Saving all rows to \(file)…").foregroundStyle(theme.text.color).lineLimit(1)
+                Button("Stop") { browser.stopSaving() }.buttonStyle(WordButton())
             } else if browser.isInTransaction { Text(browser.isTransactionBroken ? "Something in this transaction failed, so none of it can be kept." : "A transaction is open. Nobody else sees your changes yet.").foregroundStyle(theme.text.color).lineLimit(1) }
             Spacer(minLength: 8)
             if browser.isInTransaction || browser.isTransactionBroken {
@@ -155,6 +182,33 @@ struct MessageLine: View {
             }
         }
         .font(.system(size: 12.5)).padding(.leading, 16).padding(.trailing, 10)
+    }
+}
+
+/// What has just been done, and what has been changed in the rows and isn't saved yet. It stands below them, so they never move.
+private struct BottomBar: View {
+    let browser: Browser, save: () -> Void
+    @Environment(\.theme) private var theme
+    var body: some View {
+        let n = browser.waiting.reduce(0) { $0 + $1.count }, steps = browser.waiting.count > 1 || n > 1
+        HStack(spacing: 9) {
+            if let r = browser.remark {
+                Image(systemName: r.isDone ? "checkmark" : "info.circle").font(.system(size: r.isDone ? 10 : 11.5, weight: r.isDone ? .bold : .regular)).foregroundStyle(r.isDone ? theme.done.color : theme.muted.color).frame(width: 11)
+                Text(r.text).foregroundStyle(theme.text.color).lineLimit(2).help(r.text)
+                if let b = r.button { Button(b) { browser.act() }.buttonStyle(WordButton()).fixedSize() }
+            } else {
+                let mark = RoundedRectangle(cornerRadius: 2.5).fill(theme.terminal.mixed(with: theme.working, 0.5).color).frame(width: 9, height: 9).padding(.horizontal, 1)
+                let count = n == 1 ? "1 change" : "\(n) changes", all = Text(count + (n == 1 ? " isn’t saved yet" : " aren’t saved yet"))
+                ViewThatFits(in: .horizontal) { HStack(spacing: 9) { mark; all; Text(steps ? "Esc takes the last one back" : "Esc takes it back").foregroundStyle(theme.muted.color) }; HStack(spacing: 9) { mark; all }; HStack(spacing: 9) { mark; Text(count) }; Text(count) }.foregroundStyle(theme.text.color).monospacedDigit().lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if n > 0 {
+                if steps { Button("Take All Back") { browser.takeBack() }.buttonStyle(WordButton()).fixedSize() }
+                Button { save() } label: { HStack(spacing: 6) { Text(browser.isChanging ? "Saving…" : "Save"); if !browser.isChanging { Text("⌘S").opacity(0.65) } } }.buttonStyle(WordButton(weight: .strong)).disabled(browser.isChanging).fixedSize()
+            }
+        }
+        .font(.system(size: 12.5)).padding(.leading, 16).padding(.trailing, 10).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.raised.color).overlay(alignment: .top) { theme.hairline.color.frame(height: 1) }
     }
 }
 
@@ -172,16 +226,17 @@ private struct Tools: View {
         HStack(spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: p.table == nil ? "text.page" : p.table!.isView ? "eye" : "tablecells").font(.system(size: 12)).foregroundStyle(theme.muted.color)
-                Text(p.table?.name ?? "Result").font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.text.color).lineLimit(1).truncationMode(.middle).help(p.table?.note ?? p.table.map { $0.schema + "." + $0.name } ?? "").frame(minWidth: 46)
+                Text(p.table?.name ?? "Result").font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.text.color).lineLimit(1).truncationMode(.middle).help(p.table?.note ?? p.table.map { $0.schema + "." + $0.name } ?? "").frame(minWidth: 46).layoutPriority(1)
             }
             .layoutPriority(2)
             if p.look != nil {
-                HStack(spacing: 2) { side("Rows", false); side("Structure", true) }.fixedSize()
-                if !p.showsStructure {
+                if state.room == .tiny { Button { p.showsStructure.toggle() } label: { Image(systemName: "list.bullet.rectangle") }.buttonStyle(QuietButton(isOn: p.showsStructure)).help(p.showsStructure ? "Back to the rows" : "Structure") }
+                else { HStack(spacing: 2) { side("Rows", false); side("Structure", true) }.fixedSize() }
+                if !p.showsStructure, state.room != .tiny || !isSearchOpen {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            ForEach(Array((p.look?.conditions ?? []).enumerated()), id: \.element) { i, c in Chip(words: c.words(p.facts), change: { open(i, c) }) { browser.remove(i) } }
-                            Button { state.filter = .init(column: p.cursor.flatMap { c in p.columns.indices.contains(c.column) ? p.columns[c.column].name : nil } ?? p.columns.first?.name ?? "") } label: { HStack(spacing: 4) { Image(systemName: "line.3.horizontal.decrease").font(.system(size: 11)); if !state.isNarrow { Text("Filter").font(.system(size: 12)) } }.padding(.horizontal, 6) }.buttonStyle(QuietButton()).help("Show only some of the rows")
+                            ForEach(p.look?.conditions ?? [], id: \.self) { c in Chip(words: c.words(p.facts), change: { open(c) }) { browser.remove(c) } }
+                            Button { state.filter = .init(column: p.cursor.flatMap { c in p.columns.indices.contains(c.column) ? p.columns[c.column].name : nil } ?? p.columns.first?.name ?? "") } label: { HStack(spacing: 4) { Image(systemName: "line.3.horizontal.decrease").font(.system(size: 11)); if state.room == .wide { Text("Filter").font(.system(size: 12)) } }.padding(.horizontal, 6) }.buttonStyle(QuietButton()).help("Show only some of the rows")
                                 .popover(isPresented: Binding { state.filter != nil } set: { if !$0 { state.filter = nil } }, arrowEdge: .bottom) { FilterForm(browser: browser, state: state).environment(\.theme, theme) }
                         }
                         .frame(height: 38)
@@ -191,13 +246,15 @@ private struct Tools: View {
             }
             Spacer(minLength: 0)
             if p.look != nil, !p.showsStructure { search.layoutPriority(0.5) }
-            if !p.showsStructure, !p.columns.isEmpty, !state.isNarrow { Text(p.look == nil && p.seconds > 0 ? "\(p.countWords), \(duration(p.seconds))" : p.countWords).font(.system(size: 12)).monospacedDigit().foregroundStyle(theme.muted.color).lineLimit(1).fixedSize().layoutPriority(1.5) }
+            if !p.showsStructure, !p.columns.isEmpty, state.room == .wide { Text(p.look == nil && p.seconds > 0 ? "\(p.countWords), \(duration(p.seconds))" : p.countWords).font(.system(size: 12)).monospacedDigit().foregroundStyle(theme.muted.color).lineLimit(1).fixedSize().layoutPriority(1.5) }
             if !p.showsStructure { Button { browser.showsDetails.toggle() } label: { Image(systemName: "sidebar.right") }.buttonStyle(QuietButton(isOn: browser.showsDetails)).help("Everything in the chosen row (Space)") }
         }
         .padding(.leading, 16).padding(.trailing, 10)
-        .onChange(of: ObjectIdentifier(p)) { let s = p.look?.search ?? ""; if !isSearching || s != state.asked { state.search = s }; if state.filter?.index != nil { state.filter = nil } }
-        .onChange(of: state.searches) { isSearching = true }
+        .onChange(of: ObjectIdentifier(p)) { let s = p.look?.search ?? ""; if !isSearching || s != state.asked { state.search = s }; if state.filter?.old != nil { state.filter = nil } }
+        .onChange(of: state.searches) { state.isSearching = true; isSearching = true }
+        .onChange(of: isSearching) { if !$1 { state.isSearching = false } }
     }
+    private var isSearchOpen: Bool { state.room == .wide || state.isSearching || !state.search.isEmpty }
 
     private func side(_ title: String, _ isStructure: Bool) -> some View {
         let isOn = browser.page.showsStructure == isStructure
@@ -207,9 +264,13 @@ private struct Tools: View {
         }
         .buttonStyle(.plain)
     }
-    private func open(_ i: Int, _ c: Condition) { if case .test(let column, let test, let value) = c { state.filter = .init(column: column, index: i, test: test, value: value) } }
+    private func open(_ c: Condition) { if case .test(let column, let test, let value) = c { state.filter = .init(column: column, old: c, test: test, value: value) } }
 
-    private var search: some View {
+    @ViewBuilder private var search: some View {
+        if isSearchOpen { searchField.onAppear { if state.isSearching { DispatchQueue.main.async { isSearching = true } } } }
+        else { Button { state.searches += 1 } label: { Image(systemName: "magnifyingglass") }.buttonStyle(QuietButton()).help("Search rows (⌘F)") }
+    }
+    private var searchField: some View {
         HStack(spacing: 5) {
             Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.muted.color)
             TextField("", text: $state.search).textFieldStyle(.plain).background(alignment: .leading) { if state.search.isEmpty { Prompt("Search rows") } }.font(.system(size: 12)).accessibilityLabel("Search rows").foregroundStyle(theme.text.color).focused($isSearching)
@@ -266,19 +327,19 @@ private struct FilterForm: View {
                     Wrap { ForEach(values.prefix(16), id: \.self) { v in Button(v.isEmpty ? "(empty)" : v.count > 30 ? v.prefix(29) + "…" : v) { state.filter?.value = v; add() }.buttonStyle(WordButton()) } }.frame(width: 298, alignment: .leading)
                 }
             }
-            HStack { Spacer(); Button(f.index == nil ? "Add" : "Change") { add() }.keyboardShortcut(.defaultAction) }.frame(width: 298)
+            HStack { Spacer(); Button(f.old == nil ? "Add" : "Change") { add() }.keyboardShortcut(.defaultAction) }.frame(width: 298)
         }
         .padding(14).onAppear { isWriting = true }
     }
     private func tests(_ c: Column?) -> [Condition.Test] {
-        switch c?.kind { case .number, .moment, .day, .time: [.is, .isNot, .more, .less, .atLeast, .atMost, .isNull, .isNotNull]; case .flag, .choice, .uuid: [.is, .isNot, .isNull, .isNotNull]; default: [.is, .isNot, .contains, .lacks, .begins, .isNull, .isNotNull] }
+        switch c?.kind { case .moment: [.is, .more, .less, .atLeast, .atMost, .isNull, .isNotNull]; case .number, .day, .time: [.is, .isNot, .more, .less, .atLeast, .atMost, .isNull, .isNotNull]; case .flag, .choice, .uuid: [.is, .isNot, .isNull, .isNotNull]; default: [.is, .isNot, .contains, .lacks, .begins, .isNull, .isNotNull] }
     }
     private func binding<T>(_ path: WritableKeyPath<ToolState.Filter, T>) -> Binding<T> { Binding { (state.filter ?? .init(column: ""))[keyPath: path] } set: { state.filter?[keyPath: path] = $0; if path == \ToolState.Filter.column, let f = state.filter, !tests(browser.page.facts?[f.column]).contains(f.test) { state.filter?.test = .is } } }
     private func add() {
         guard let f = state.filter else { return }
-        let isPlain = f.test == .isNull || f.test == .isNotNull, c = Condition.test(f.column, f.test, isPlain ? "" : f.value)
+        let isPlain = f.test == .isNull || f.test == .isNotNull, all = Condition.meant(f.column, f.test, isPlain ? "" : f.value, browser.page.facts)
         if !isPlain, f.value.isEmpty, browser.page.facts?[f.column].map({ ![.text, .choice, .other].contains($0.kind) }) ?? true { return }
-        if let i = f.index { browser.replace(i, with: c) } else { browser.add(c) }
+        if let old = f.old { browser.replace(old, with: all) } else { browser.add(all) }
         state.filter = nil
     }
 }

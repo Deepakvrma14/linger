@@ -51,6 +51,7 @@ Files and pictures dropped on a terminal there are copied to `~/.linger/files` a
 
 The Databases tab (⇧⌘D) shows what is in your Postgres databases. *Add a Database* takes a pasted address, a `psql`
 command or the lines of a `.env` file, and can go through one of your machines. What is called prod is read-only, in red.
+If a server has several databases, the menu above the tables leads from one to the other.
 
 | Key | What it does |
 |---|---|
@@ -58,7 +59,10 @@ command or the lines of a `.env` file, and can go through one of your machines. 
 | Click on a column's name | Sorts by it |
 | Arrow in a linked cell, or ⌘-click | Goes to the row it names. ⌘[ leads back |
 | Space | Everything in this row |
-| Return, or a double-click | Change the value. The `update` appears on top, Return runs it, Esc takes it back |
+| Return, or a double-click | Change the value. Tab goes on to the next one. Nothing is sent yet |
+| ⌫ | Empties the chosen values, or deletes the rows that are chosen by their number |
+| ⌘S | Saves what you have changed, all of it or nothing. *Put Back* undoes that |
+| Esc, or ⌘Z | Takes back the last change |
 | ⌘L | Write SQL. Return runs it, ⌥Return makes a new line, ↑ brings back earlier ones |
 | ⌘F | Search the rows |
 | ⌘C | Copy what is chosen. Right-click: as JSON, with names, as `insert` |

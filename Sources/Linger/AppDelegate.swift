@@ -24,7 +24,6 @@ import SwiftUI
             exit(0)
         }
         model = Model(folders: folders)
-        model.databases.onlyLooks = true
         NSApp.mainMenu = Menus.make(self)
         main = MainWindowController(model: model)
         do { try model.start() } catch {
@@ -84,10 +83,9 @@ import SwiftUI
     /// Terminals go on without the app. Only an ordinary login on a machine ends with it, so that is the one thing to ask about. The Mac itself is never kept waiting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isEnding, let model, NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) == nil else { return .terminateNow }
-        let lost = model.lostByQuitting, unfinished = model.databases.unfinished.map(\.name)
-        guard !lost.isEmpty || !unfinished.isEmpty else { return .terminateNow }
+        let lost = model.lostByQuitting, open = model.databases.lost(with: model.databases.unfinished).map { $0 + " " } ?? ""
+        guard !lost.isEmpty || !open.isEmpty else { return .terminateNow }
         main.show()
-        let open = unfinished.isEmpty ? "" : "A transaction is still open on \(unfinished.formatted(.list(type: .and))), so what it has changed will be undone. "
         let names = lost.first.map { first in lost.count == 1 ? "“\(model.name(first))” is an ordinary login on \(first.place.title), so what runs in it will be stopped." : "\(lost.map { "“\(model.name($0))”" }.formatted(.list(type: .and))) are ordinary logins, so what runs in them will be stopped." } ?? ""
         model.ask("Quit Linger?", open + names + (names.isEmpty ? "" : " ") + "Everything else goes on.", "Quit", true) { [weak self] in if $0 { self?.isEnding = true; NSApp.terminate(nil) } }
         return .terminateCancel
@@ -107,7 +105,7 @@ import SwiftUI
     @objc func palette() { main.show(); model.showPalette() }
     @objc func overview() { main.show(); model.showOverview() }
     /// The same key in a database: to the line with the statement.
-    @objc func compose() { if model.frontBrowser != nil, model.panel == nil { main.browserView.focusField(); return }; main.show(); if model.panel == .composer { model.putAway() } else { model.compose() } }
+    @objc func compose() { if model.frontBrowser != nil { if model.panel != nil { model.putAway() }; main.browserView.focusField(); return }; main.show(); if model.panel == .composer { model.putAway() } else { model.compose() } }
     @objc func showWelcome() { main.show(); model.panel = .welcome }
     @objc func showSettings() {
         let window = settingsWindow ?? {
@@ -127,7 +125,7 @@ import SwiftUI
     @objc func reopenTerminal() { main.show(); model.reopenClosed() }
     @objc func renameTerminal() { main.show(); if let id = model.workspace.selected { model.startRenaming(id) } }
     @objc func clearTerminal() { model.frontController?.clear() }
-    @objc func find() { if model.frontBrowser != nil { main.browserView.focusSearch() } else { model.frontController?.find() } }
+    @objc func find() { if model.frontBrowser != nil { if model.panel != nil { model.putAway() }; main.browserView.focusSearch() } else { model.frontController?.find() } }
     @objc func findEverywhere() { main.show(); model.showSeen() }
     @objc func findNext() { model.frontController?.findNext() }
     @objc func findPrevious() { model.frontController?.findNext(back: true) }
@@ -153,6 +151,7 @@ import SwiftUI
     @objc func toggleDetails() { model.frontBrowser?.showsDetails.toggle() }
     @objc func toggleStructure() { model.frontBrowser?.page.showsStructure.toggle() }
     @objc func saveRows() { model.frontBrowser?.askWhereToSave() }
+    @objc func saveChanges() { main.browserView.saveChanges() }
     @objc func databaseInTerminal() { if let d = model.frontBrowser?.database { model.databases.open(d) } }
     /// For the tests, in which nothing is launched.
     func use(_ model: Model, _ main: MainWindowController) { self.model = model; self.main = main }
@@ -164,6 +163,7 @@ import SwiftUI
         // One key does one thing in terminals and another in a database. Two items with the same key would get in each other's way.
         case #selector(compose): item.title = b == nil ? "Line Up a Message…" : "Write SQL"; return true
         case #selector(find): item.title = b == nil ? "Find…" : "Search Rows"; return b.map { $0.page.look != nil } ?? true
+        case #selector(clearTerminal), #selector(findNext), #selector(findPrevious): return b == nil
         case #selector(closeTerminal): item.title = b == nil ? "Close Terminal" : "Back to the Terminals"; return true
         case #selector(nextTerminal): item.title = b == nil ? "Next Terminal" : "Next Database"; return true
         case #selector(previousTerminal): item.title = b == nil ? "Previous Terminal" : "Previous Database"; return true
@@ -175,7 +175,8 @@ import SwiftUI
         case #selector(databaseInTerminal): return b?.database != nil
         case #selector(toggleDetails): item.title = b?.showsDetails == true ? "Hide Details" : "Show Details"; return b.map { !$0.page.sql.isEmpty && !$0.page.showsStructure } ?? false
         case #selector(toggleStructure): item.title = b?.page.showsStructure == true ? "Show Rows" : "Show Structure"; return b?.page.look != nil
-        case #selector(saveRows): return b.map { !$0.page.sql.isEmpty && !$0.page.isOnce } ?? false
+        case #selector(saveRows): return b.map { !$0.page.sql.isEmpty && !$0.page.isOnce && $0.saving == nil } ?? false
+        case #selector(saveChanges): return b != nil && main.browserView.hasChanges
         case #selector(reopenTerminal): return !model.workspace.closed.isEmpty
         case #selector(showQuestion): if case .needsYou = model.line { return true } else { return false }
         case #selector(answerNumber):

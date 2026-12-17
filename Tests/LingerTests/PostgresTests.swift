@@ -1,6 +1,7 @@
 import Foundation
 import LingerCore
 import Testing
+import os
 @testable import Linger
 
 @Suite(.enabled(if: LivePostgres.isInstalled)) struct PostgresTests {
@@ -11,6 +12,31 @@ import Testing
     private func problem(_ p: Postgres, _ sql: String) async -> Postgres.Problem? { do { _ = try await p.run(sql); return nil } catch { return error } }
     private func problem(_ body: () async throws(Postgres.Problem) -> Void) async -> Postgres.Problem? { do { try await body(); return nil } catch { return error } }
 
+    /// Until it's at work. On a busy Mac it can be through before anyone looks.
+    private func begun(_ c: Postgres, or isDone: OSAllocatedUnfairLock<Bool>) async { while !c.isBusy, !isDone.withLock({ $0 }) { await Task.yield() } }
+    /// Reading takes several steps, and it can be stopped in any of them.
+    @Test func canBeStoppedAtAnyMoment() async throws {
+        let c = try await connect(); defer { c.close() }; var heard = 0
+        for i in 0..<40 {
+            let wait = Double(i) * 0.00005, isDone = OSAllocatedUnfairLock(initialState: false)
+            async let a = problem { () async throws(Postgres.Problem) in defer { isDone.withLock { $0 = true } }; _ = i % 2 == 0 ? try await c.read("select pg_sleep(0.3)") : try await c.look("select pg_sleep(0.3)", seconds: 5) }
+            await begun(c, or: isDone); let start = Date(); while Date().timeIntervalSince(start) < wait {}; c.stop()
+            if await a?.wasStopped == true { heard += 1 }
+            #expect(c.transaction == .none)
+        }
+        #expect(heard == 40); #expect(try await c.run("select 1").rows == [["1"]])
+    }
+    @Test func aStoppedChangeLeavesNothing() async throws {
+        let name = LivePostgres.shopOfItsOwn(), c = try await connect(name); defer { c.close() }; var isKept = 0
+        for i in 0..<30 {
+            let before = LivePostgres.psql(name, "select name from users where id = 2"), wait = Double(i) * 0.00004, isDone = OSAllocatedUnfairLock(initialState: false)
+            async let a = problem { () async throws(Postgres.Problem) in defer { isDone.withLock { $0 = true } }; _ = try await c.edit([.init(sql: "update users set name = 'n\(i)' where id = 2", check: "select name from users where id = 2 for no key update", expected: [before])]) }
+            await begun(c, or: isDone); let start = Date(); while Date().timeIntervalSince(start) < wait {}; c.stop()
+            let p = await a, now = LivePostgres.psql(name, "select name from users where id = 2"); #expect(c.transaction == .none)
+            if let p { #expect(p.wasStopped && !p.isUnknown && now == before, "\(p)") } else { isKept += 1; #expect(now == "n\(i)") }
+        }
+        #expect(isKept < 30)
+    }
     @Test func readsRows() async throws {
         let p = try await connect(), a = try await p.run("select id, name, note, is_active, null as nothing, 'né 😀' as odd, '' as empty from users order by id limit 2")
         #expect(a.columns.map(\.name) == ["id", "name", "note", "is_active", "nothing", "odd", "empty"] && a.columns.map(\.type) == [20, 25, 25, 16, 25, 25, 25] && a.columns[0].number == 1 && a.columns[0].table != 0 && a.columns[4].table == 0)
@@ -133,7 +159,7 @@ import Testing
     }
     private final class Counter: @unchecked Sendable { private let lock = NSLock(); private var n = 0; func add(_ more: Int) -> Int { lock.withLock { n += more; return n } } }
     @Test func closingAtAnyMomentIsSafe() async throws {
-        for i in 0..<60 { let p = try await connect(); async let long = problem(p, "select pg_sleep(5)"); try await Task.sleep(for: .microseconds(i * 120)); p.stop(); if i % 2 == 0 { p.close() }; p.stop(); #expect(await long != nil); p.close(); p.stop() }
+        for i in 0..<60 { let p = try await connect(); async let long = problem(p, "select pg_sleep(5)"); if i % 2 == 1 { await begun(p, or: OSAllocatedUnfairLock(initialState: false)) }; try await Task.sleep(for: .microseconds(i * 120)); p.stop(); if i % 2 == 0 { p.close() }; p.stop(); #expect(await long != nil); p.close(); p.stop() }
     }
     @Test func learnsWhatIsThere() async throws {
         let p = try await connect(), c = try Catalog(json: #require(try await p.look(Catalog.query, seconds: 10).rows[0][0]))

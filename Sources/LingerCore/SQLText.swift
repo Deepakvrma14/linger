@@ -157,6 +157,18 @@ public struct SQLStatement: Sendable {
     /// It begins one, ends one or marks a place in it, so nothing can be put around it.
     public var isAboutTransaction: Bool { ["begin", "start", "commit", "end", "abort", "rollback", "savepoint", "release"].contains(value(0)) || value(0) == "prepare" && value(1) == "transaction" }
 
+    /// Everything before it is kept for good with this one.
+    public var isCommit: Bool { ["commit", "end"].contains(value(0)) || value(0) == "prepare" && value(1) == "transaction" }
+
+    /// There may be other tables afterwards, or they may look different. A function can do that too, and the end of a transaction in which it was done.
+    public var canChangeTables: Bool {
+        switch value(0) {
+        case "insert", "update", "delete", "merge", "copy", "truncate", "begin", "start", "savepoint", "release", "explain", "show", "vacuum", "analyze", "analyse", "listen", "notify", "lock": return false
+        case "select", "values", "table", "with": return verbs.isEmpty
+        default: return true
+        }
+    }
+
     /// What it does is there as long as the connection is, and only in this one: a setting, or a table for a while.
     public var lastsWithConnection: Bool {
         switch value(0) {
@@ -183,15 +195,9 @@ public struct SQLStatement: Sendable {
         return !["false", "off", "0"].contains(value(i + 1))
     }
 
-    /// Each row of the result is one row of the one table it is about.
-    public var readsOneTable: Bool {
-        if value(0) == "table" { return words.count == 2 || words.count == 4 && value(2) == "." }
-        let keys = words.filter { $0.kind == .keyword }.map(\.value)
-        guard value(0) == "select", keys.count(where: { $0 == "select" }) == 1, keys.count(where: { $0 == "from" }) == 1, Set(keys).isDisjoint(with: ["join", "distinct", "group", "having", "union", "intersect", "except", "with", "into", "window"]), var i = words.firstIndex(where: { $0.kind == .keyword && $0.value == "from" }) else { return false }
-        i += 1; var depth = 0
-        guard value(i) != "(" else { return false }
-        while i < words.count, depth > 0 || !["where", "order", "limit", "offset", "for", "fetch"].contains(value(i)) { if value(i) == "(" { depth += 1 } else if value(i) == ")" { depth -= 1 } else if value(i) == "," { return false }; i += 1 }
-        return true
+    /// This table is in it at only one place, so whatever a row of the result has of it comes from one and the same row there.
+    public func hasOnce(_ table: String) -> Bool {
+        purpose == .reads && !words.contains { $0.kind == .keyword && $0.value == "with" } && words.indices.count { [.word, .name, .keyword].contains(words[$0].kind) && words[$0].value == table && value($0 + 1) != "." } == 1
     }
 
     /// What would be lost, for a statement that takes a lot at once. Nil when there is nothing to ask about.

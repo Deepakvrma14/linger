@@ -6,11 +6,13 @@ struct DatabaseForm: Equatable {
     enum Place { case paste, name, host, port, database, user, password }
     /// The name it has in the file, when it's there already.
     var original: String?
-    var name = "" { didSet { problem = nil; if !isDecided { isCareful = Database.soundsLikeProduction(name) } } }
+    var name = "" { didSet { problem = nil; if !isDecided { isCareful = Database.soundsLikeProduction(name) || wasCareful } } }
     var host = "" { didSet { problem = nil } }
     var port = "5432" { didSet { problem = nil } }
     var user = "", password = "", database = "", via: String?
     var isCareful = false
+    /// The entry that is being changed is read-only. A new name doesn't take that away.
+    var wasCareful = false
     /// Someone has said themselves whether it's read-only. Until then, its name does.
     var isDecided = false
     /// More from the address, like sslmode.
@@ -38,31 +40,10 @@ struct DatabaseFormPanel: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(f.original.map { "Change “\($0)”" } ?? "Add a database").font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.text.color)
                 if f.original == nil { paste }
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 9) {
-                    row("Name") { HStack(spacing: 6) { entry(\.name, .name).frame(width: f.original == nil ? 120 : nil); if f.original == nil { names(f) } } }
-                    row("Host") { HStack(spacing: 8) { entry(\.host, .host); Text("Port").font(.system(size: 12)).foregroundStyle(theme.muted.color); entry(\.port, .port).frame(width: 62) } }
-                    row("Database") { entry(\.database, .database) }
-                    row("User") { entry(\.user, .user) }
-                    row("Password") { HStack(spacing: 4) { secret; Button { showsPassword.toggle() } label: { Image(systemName: showsPassword ? "eye.slash" : "eye") }.buttonStyle(QuietButton()).help(showsPassword ? "Hide it" : "Show it") } }
-                    row("Connect") {
-                        Picker("", selection: Binding { f.via ?? "" } set: { databases.form?.via = $0.isEmpty ? nil : $0 }) {
-                            Text("From this Mac").tag("")
-                            ForEach(databases.machines(with: f.via), id: \.self) { Text("Through \($0)").tag($0) }
-                        }
-                        .labelsHidden().fixedSize().help("Some databases can only be reached from one of your machines. Linger then goes through it.")
-                    }
-                    row("") {
-                        Toggle(isOn: Binding { f.isCareful } set: { databases.form?.isDecided = true; databases.form?.isCareful = $0 }) { Text("Read-only, so nothing can be changed by accident").font(.system(size: 12)).foregroundStyle(theme.text.color) }.toggleStyle(.checkbox)
-                    }
-                    if !f.settings.isEmpty { row("Also") { Text(f.settings.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "  ")).font(.system(size: 12, design: .monospaced)).foregroundStyle(theme.muted.color).lineLimit(2) } }
-                }
+                // In a low window, they can be scrolled, and the buttons stay in sight.
+                ViewThatFits(in: .vertical) { fields(f); ScrollView { fields(f) } }
                 if let p = f.problem { Text(p).font(.system(size: 12)).foregroundStyle(theme.error.color).fixedSize(horizontal: false, vertical: true) }
-                HStack(spacing: 8) {
-                    Text("Kept in \(databases.path), which only you can read").font(.system(size: 11)).foregroundStyle(theme.muted.color).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 12)
-                    Button("Cancel") { databases.cancel() }.buttonStyle(WordButton())
-                    Button("Save and Open") { databases.save() }.buttonStyle(WordButton(weight: .strong))
-                }
+                ViewThatFits(in: .horizontal) { HStack(spacing: 12) { place; buttons }; VStack(alignment: .trailing, spacing: 10) { place; buttons } }
             }
             .padding(18)
             .frame(maxWidth: 520, alignment: .leading)
@@ -74,6 +55,28 @@ struct DatabaseFormPanel: View {
         }
     }
 
+    private var place: some View { Text("Kept in \(databases.path), which only you can read").font(.system(size: 11)).foregroundStyle(theme.muted.color).fixedSize(horizontal: false, vertical: true).frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading) }
+    private var buttons: some View { HStack(spacing: 8) { Button("Cancel") { databases.cancel() }.buttonStyle(WordButton()); Button("Save and Open") { databases.save() }.buttonStyle(WordButton(weight: .strong)) }.fixedSize() }
+    private func fields(_ f: DatabaseForm) -> some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 9) {
+            row("Name") { if f.original == nil { ViewThatFits(in: .horizontal) { HStack(spacing: 6) { entry(\.name, .name).frame(width: 120); names(f) }; entry(\.name, .name) } } else { entry(\.name, .name) } }
+            row("Host") { HStack(spacing: 8) { entry(\.host, .host); Text("Port").font(.system(size: 12)).foregroundStyle(theme.muted.color); entry(\.port, .port).frame(width: 62) } }
+            row("Database") { entry(\.database, .database).overlay(alignment: .leading) { if f.database.isEmpty { Prompt("All on this server").font(.system(size: 13)).padding(.leading, 9) } } }
+            row("User") { entry(\.user, .user) }
+            row("Password") { HStack(spacing: 4) { secret; Button { showsPassword.toggle() } label: { Image(systemName: showsPassword ? "eye.slash" : "eye") }.buttonStyle(QuietButton()).help(showsPassword ? "Hide it" : "Show it") } }
+            row("Connect") {
+                Picker("", selection: Binding { f.via ?? "" } set: { databases.form?.via = $0.isEmpty ? nil : $0 }) {
+                    Text("From this Mac").tag("")
+                    ForEach(databases.machines(with: f.via), id: \.self) { Text("Through \($0)").tag($0) }
+                }
+                .labelsHidden().frame(maxWidth: 260).help("Some databases can only be reached from one of your machines. Linger then goes through it.")
+            }
+            row("") {
+                Toggle(isOn: Binding { f.isCareful } set: { databases.form?.isDecided = true; databases.form?.isCareful = $0 }) { Text("Read-only, so nothing can be changed by accident").font(.system(size: 12)).foregroundStyle(theme.text.color) }.toggleStyle(.checkbox)
+            }
+            if !f.settings.isEmpty { row("Also") { Text(f.settings.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "  ")).font(.system(size: 12, design: .monospaced)).foregroundStyle(theme.muted.color).lineLimit(2) } }
+        }
+    }
     private func go(_ p: DatabaseForm.Place) { DispatchQueue.main.async { focus = databases.form?.original != nil && p == .paste ? .host : p } }
 
     /// Takes anything that has an address in it, and puts each part where it belongs.
@@ -83,9 +86,14 @@ struct DatabaseFormPanel: View {
                 .background(alignment: .topLeading) { if pasted.isEmpty { Prompt("postgres://user:password@host:5432/database").font(.system(size: 12, design: .monospaced)) } }
                 .padding(.horizontal, 10).padding(.vertical, 9)
                 .background(RoundedRectangle(cornerRadius: 7).fill(theme.terminal.color)).overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focus == .paste ? theme.working.color.opacity(0.7) : theme.hairline.color))
-                .onChange(of: pasted) { old, new in isUseless = false; if new.count > old.count + 4 { read() } }
+                .onChange(of: pasted) { old, new in isUseless = false; if Self.isPasted(old, new) { read() } }
             Text(isUseless ? "There is no Postgres address in that." : "Paste an address, a psql command or the lines from a .env file. Or fill it in below.").font(.system(size: 12)).foregroundStyle(isUseless ? theme.error.color : theme.muted.color)
         }
+    }
+    /// Several letters have come at once, also when they took the place of others.
+    static func isPasted(_ old: String, _ new: String) -> Bool {
+        let start = zip(old, new).prefix { $0 == $1 }.count, end = zip(old.dropFirst(start).reversed(), new.dropFirst(start).reversed()).prefix { $0 == $1 }.count
+        return new.count - start - end > 4
     }
     private func read() {
         if pasted.allSatisfy(\.isWhitespace) { databases.form?.place = .name; focus = .name } else if databases.fill(from: pasted) { pasted = ""; focus = .name } else { isUseless = true }

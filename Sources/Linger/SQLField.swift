@@ -2,11 +2,21 @@ import AppKit
 import LingerCore
 import SwiftUI
 
-final class SQLTextView: NSTextView {
+/// Knows the key it is handling, for whoever decides what that does.
+class KeyTextView: NSTextView {
+    private var key: NSEvent?
+    override func keyDown(with event: NSEvent) { key = event; super.keyDown(with: event); key = nil }
+    /// The key is being held down, so this isn't the first time it arrives.
+    var isHeld: Bool { key?.isARepeat == true }
+    /// Return with Shift or Option.
+    var wantsNewLine: Bool { key.map { !$0.modifierFlags.isDisjoint(with: [.shift, .option]) } == true }
+}
+
+final class SQLTextView: KeyTextView {
     var onFocus: (Bool) -> Void = { _ in }, onRun: () -> Void = {}
     override func becomeFirstResponder() -> Bool { let r = super.becomeFirstResponder(); if r { onFocus(true) }; return r }
     override func resignFirstResponder() -> Bool { let r = super.resignFirstResponder(); if r { onFocus(false) }; return r }
-    override func keyDown(with event: NSEvent) { if [36, 76].contains(event.keyCode), event.modifierFlags.contains(.command) { onRun() } else { super.keyDown(with: event) } }
+    override func keyDown(with event: NSEvent) { if [36, 76].contains(event.keyCode), event.modifierFlags.contains(.command) { if !event.isARepeat { onRun() } } else { super.keyDown(with: event) } }
 }
 
 /// The statement behind what is shown. It can be changed and run, like the address of a website.
@@ -17,7 +27,9 @@ final class SQLTextView: NSTextView {
     private var list = NSHostingView(rootView: AnyView(EmptyView()))
     private(set) var suggestions = SQLSuggestions()
     private var browser: Browser?, watch: Watch?, delay: DispatchWorkItem?, isSetting = false, hasFocus = false, shownTheme = ""
-    var onHeight: () -> Void = {}, onLeave: () -> Void = {}, onFocus: () -> Void = {}
+    var onHeight: () -> Void = {}, onLeave: () -> Void = {}, onFocus: () -> Void = {}, onRun: () -> Void = {}
+    /// Since when the keyboard is here.
+    private(set) var focusedAt: Date?
     /// How tall it would like to be.
     private(set) var height = 34.0
     private static let inset = NSSize(width: 10, height: 8), buttonWidth = 78.0
@@ -31,11 +43,11 @@ final class SQLTextView: NSTextView {
         wantsLayer = true; layer?.cornerRadius = 8; layer?.borderWidth = 1
         text.delegate = self; text.isRichText = false; text.allowsUndo = true; text.drawsBackground = false; text.usesFindPanel = false
         text.isAutomaticQuoteSubstitutionEnabled = false; text.isAutomaticDashSubstitutionEnabled = false; text.isAutomaticTextReplacementEnabled = false; text.isAutomaticSpellingCorrectionEnabled = false; text.isContinuousSpellCheckingEnabled = false; text.isGrammarCheckingEnabled = false; text.isAutomaticTextCompletionEnabled = false
-        text.isVerticallyResizable = true; text.isHorizontallyResizable = false; text.autoresizingMask = [.width]; text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude); text.textContainerInset = Self.inset
+        text.isVerticallyResizable = true; text.isHorizontallyResizable = false; text.autoresizingMask = [.width]; text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude); text.textContainerInset = NSSize(width: Self.inset.width, height: 0)
         container.widthTracksTextView = true; container.lineFragmentPadding = 0
-        scroll.documentView = text; scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; addSubview(scroll)
+        scroll.documentView = text; scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.automaticallyAdjustsContentInsets = false; addSubview(scroll)
         button.sizingOptions = []; button.safeAreaRegions = []; addSubview(button)
-        text.onFocus = { [weak self] in guard let self else { return }; hasFocus = $0; if $0 { onFocus() } else { hideList() }; paint() }
+        text.onFocus = { [weak self] in guard let self else { return }; hasFocus = $0; focusedAt = $0 ? Date() : nil; browser?.isBeingWritten = $0; if $0 { onFocus() } else { hideList() }; paint(); measure() }
         text.onRun = { [weak self] in self?.run() }
     }
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -48,7 +60,7 @@ final class SQLTextView: NSTextView {
 
     private func look() {
         let sql = browser?.sql ?? ""
-        _ = (browser?.problemRange, browser?.page.sql, model.theme.id, model.settings.fontSize)
+        _ = (browser?.problemRange, browser?.page.sql, browser?.waiting, model.theme.id, model.settings.fontSize)
         let font = NSFont.monospacedSystemFont(ofSize: model.settings.usableFontSize - 0.5, weight: .regular)
         if text.font != font { text.font = font; height = 0 }
         if text.string != sql {
@@ -75,17 +87,25 @@ final class SQLTextView: NSTextView {
 
     private func measure() {
         let layout = text.layoutManager!; layout.ensureLayout(for: text.textContainer!)
-        let line = layout.defaultLineHeight(for: text.font!), new = min(line * 10, max(line, layout.usedRect(for: text.textContainer!).height)) + 2 * Self.inset.height
+        // While rows are being changed in the grid, they stay where they are. So this stays as tall as it is, and shows the latest change.
+        let line = layout.defaultLineHeight(for: text.font!), waiting = hasFocus ? nil : browser?.waiting.last, new = min(line * (waiting == nil ? 10 : 1), max(line, layout.usedRect(for: text.textContainer!).height)) + 2 * Self.inset.height
         if abs(new - height) > 0.5 { height = new.rounded(.up); onHeight() }
+        guard let waiting, case let length = (text.string as NSString).length, case let start = length - (waiting.sql as NSString).length, start >= 0, length > 0 else { return }
+        let r = layout.lineFragmentRect(forGlyphAt: min(layout.glyphIndexForCharacter(at: start), max(0, layout.numberOfGlyphs - 1)), effectiveRange: nil)
+        DispatchQueue.main.async { [weak self] in guard let self, !hasFocus else { return }; scroll(to: r.minY + (r.height - scroll.contentSize.height) / 2) }
     }
 
     override func layout() {
         super.layout()
-        let before = text.frame.width
-        scroll.frame = NSRect(x: 0, y: 0, width: max(60, bounds.width - Self.buttonWidth), height: bounds.height); text.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height, text.frame.height)))
+        let before = text.frame.width, isLow = text.frame.minY != 0
+        // Exactly as tall as its lines, so that nothing can be seen of those above and below.
+        scroll.frame = NSRect(x: 0, y: Self.inset.height, width: max(60, bounds.width - Self.buttonWidth), height: max(1, bounds.height - 2 * Self.inset.height))
+        text.minSize = NSSize(width: 0, height: scroll.contentSize.height); text.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: max(scroll.contentSize.height, text.frame.height))
+        if isLow { scroll(to: 0) }
         button.frame = NSRect(x: bounds.width - Self.buttonWidth, y: 0, width: Self.buttonWidth, height: min(bounds.height, 34))
         if before != text.frame.width { DispatchQueue.main.async { [weak self] in self?.measure() } }
     }
+    private func scroll(to y: Double) { scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, min(y, text.frame.height - scroll.contentSize.height)))); scroll.reflectScrolledClipView(scroll.contentView) }
     override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(text) }
     override func draw(_ dirty: NSRect) {
         super.draw(dirty)
@@ -106,14 +126,24 @@ final class SQLTextView: NSTextView {
     }
     func textViewDidChangeSelection(_ notification: Notification) { if list.superview != nil, !isSetting, text.selectedRange().length > 0 || !suggestions.range.contains(max(0, text.selectedRange().location - 1)) && suggestions.range.lowerBound != text.selectedRange().location { hideList() } }
 
-    private func run() { hideList(); browser?.run() }
+    private func run() { hideList(); onRun(); browser?.run() }
+    /// The cursor is in the first line there is to see, or in the last. A long statement has several without a line break in it.
+    private func isAtEdge(_ up: Bool) -> Bool {
+        let layout = text.layoutManager!, n = layout.numberOfGlyphs, at = text.selectedRange().location
+        guard n > 0 else { return true }
+        layout.ensureLayout(for: text.textContainer!); var first = NSRange(), last = NSRange()
+        _ = layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: &first); _ = layout.lineFragmentRect(forGlyphAt: n - 1, effectiveRange: &last)
+        let isAfterBreak = layout.extraLineFragmentRect.height > 0
+        return up ? at <= layout.characterRange(forGlyphRange: first, actualGlyphRange: nil).upperBound - (first.upperBound < n ? 1 : 0) && !(isAfterBreak && first.upperBound >= n && at == (text.string as NSString).length)
+            : isAfterBreak ? at == (text.string as NSString).length : at >= layout.characterRange(forGlyphRange: last, actualGlyphRange: nil).location
+    }
 
     func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard let b = browser else { return false }
         let isOpen = list.superview != nil, cursor = text.selectedRange(), all = text.string as NSString
         switch selector {
         case #selector(insertNewline(_:)):
-            if isOpen, let i = showing.chosen { take(i) } else if NSApp.currentEvent.map({ $0.type == .keyDown && !$0.modifierFlags.isDisjoint(with: [.shift, .option]) }) == true { text.insertText("\n", replacementRange: cursor) } else { run() }
+            if isOpen, let i = showing.chosen { take(i) } else if text.wantsNewLine { text.insertText("\n", replacementRange: cursor) } else if !text.isHeld { run() }
             return true
         case #selector(insertLineBreak(_:)), #selector(insertNewlineIgnoringFieldEditor(_:)): text.insertText("\n", replacementRange: cursor); return true
         case #selector(insertTab(_:)):
@@ -123,17 +153,18 @@ final class SQLTextView: NSTextView {
             if isIndent { text.insertText("  ", replacementRange: cursor) } else { onLeave() }
             return true
         case #selector(cancelOperation(_:)):
-            if isOpen { hideList() } else if b.isBusy { b.stop() } else if b.isDraft { b.takeBack(); if b.page.look != nil || !b.page.rows.isEmpty { onLeave() } } else { onLeave() }
+            if isOpen { hideList() } else if b.isBusy { b.stop() } else if b.waiting.count > 1 { b.takeBackLast() } else if b.isDraft { b.takeBackLast(); if b.page.look != nil || !b.page.rows.isEmpty { onLeave() } } else { onLeave() }
             return true
         case #selector(moveDown(_:)):
             if isOpen { showing.chosen = min((showing.chosen ?? -1) + 1, suggestions.list.count - 1); return true }
-            guard all.range(of: "\n", range: NSRange(location: cursor.location, length: all.length - cursor.location)).location == NSNotFound else { return false }
-            if b.isRecalled { b.later() } else { onLeave() }
+            guard isAtEdge(false) else { return false }
+            if text.isHeld {} else if b.isRecalled { b.later() } else { onLeave() }
             return true
         case #selector(moveUp(_:)):
             if isOpen, let i = showing.chosen { showing.chosen = i == 0 ? nil : i - 1; return true }
-            guard all.range(of: "\n", options: [], range: NSRange(location: 0, length: cursor.location)).location == NSNotFound else { return false }
-            b.earlier(); return true
+            guard isAtEdge(true) else { return false }
+            if !text.isHeld { b.earlier() }
+            return true
         default: return false
         }
     }
@@ -185,7 +216,7 @@ private struct FieldButton: View {
             Spacer(minLength: 0)
             if let b = browser {
                 if b.isSlow { Button("Stop") { b.stop() }.buttonStyle(WordButton()).help("Stop it (Esc)") }
-                else if b.isDraft, !b.sql.allSatisfy(\.isWhitespace) { Button { run() } label: { HStack(spacing: 5) { Text("Run"); Image(systemName: "return").font(.system(size: 9.5, weight: .bold)) } }.buttonStyle(WordButton(weight: .strong)).help("Run it (Return)") }
+                else if b.isDraft, b.waiting.isEmpty, !b.sql.allSatisfy(\.isWhitespace) { Button { run() } label: { HStack(spacing: 5) { Text("Run"); Image(systemName: "return").font(.system(size: 9.5, weight: .bold)) } }.buttonStyle(WordButton(weight: .strong)).help("Run it (Return)") }
                 else { Button { recall() } label: { Image(systemName: "clock").font(.system(size: 12)) }.buttonStyle(QuietButton()).help("What you ran before (↑)") }
             }
         }

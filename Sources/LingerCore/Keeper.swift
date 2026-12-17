@@ -67,7 +67,12 @@ public struct Keeper: Sendable {
     }
 
     public func running() -> [Running] { Running.list(ask(["list"]).output) }
-    public func end(_ id: String) { ask(["kill", id]); try? FileManager.default.removeItem(atPath: log(id)) }
+    /// `seconds`: how long it may take until it's there at all. One that has only just been opened would stay behind otherwise, with nobody to see it.
+    public func end(_ id: String, within seconds: Double = 0) {
+        let last = Date().addingTimeInterval(seconds); var pause = 0.04
+        while !ask(["kill", id]).worked, Date() < last { Thread.sleep(forTimeInterval: pause); pause *= 1.5 }
+        try? FileManager.default.removeItem(atPath: log(id))
+    }
     private func log(_ id: String) -> String { folder + "/logs/\(id).log" }
     /// Throws away what was noted about terminals that are gone.
     public func tidyUp(keeping ids: Set<String>) {

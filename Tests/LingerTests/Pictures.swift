@@ -27,6 +27,16 @@ extension Windows {
         r.model.machineNames = ["warehouse-dev", "reports-dev"]; r.model.databases.add(); r.model.databases.form?.name = "reports"; _ = r.model.databases.fill(from: "PGPASSWORD=secret psql \"host=10.0.0.5 dbname=shop user=app sslmode=require\""); r.model.databases.form?.via = "warehouse-dev"; await r.pause(0.4); take(r, "\(wish)-9-form"); r.model.databases.cancel()
         r.window.setContentSize(NSSize(width: 700, height: 480)); r.model.databases.browse("dev"); b.showsDetails = true; _ = await r.wait { !b.isBusy }; await r.pause(0.8); take(r, "\(wish)-a-narrow")
     }
+    /// Changing rows, step by step.
+    @Test func changing() async {
+        let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
+        let r = Rig { $0.theme = wish }; defer { r.end() }; let v = r.main.browserView; r.home.write("config/databases.conf", "[dev]\nhost = \(LivePostgres.folder)\nuser = me\ndatabase = \(LivePostgres.shopOfItsOwn())\n"); r.model.databases.refresh(); let b = r.model.databases.browse("dev"); _ = await r.wait { b.phase == .open && !b.isBusy }
+        b.go(to: b.catalog!.find(schema: nil, name: "users")!); _ = await r.wait { !b.isBusy }; await r.pause(0.5); r.window.makeFirstResponder(v.grid.rows); func at(_ row: Int, _ name: String) -> GridPlace { GridPlace(row: row, column: b.page.columns.firstIndex { $0.name == name }!) }; func change(_ row: Int, _ name: String, _ to: String?) { b.change(row: row, column: at(row, name).column, to: to) }
+        b.page.cursor = at(3, "name"); v.grid.edit(); v.grid.editor?.text = "Zoë O'Hara"; await r.pause(0.3); take(r, "\(wish)-g-writing"); v.grid.finishEditing(); await r.pause(0.3); take(r, "\(wish)-h-one-change")
+        change(5, "status", "archived"); change(6, "plan", nil); change(6, "name", nil); b.deleteRows(8...9); b.page.cursor = at(6, "name"); r.window.makeFirstResponder(v.grid.rows); await r.pause(0.3); take(r, "\(wish)-i-several"); b.showsDetails = true; await r.pause(0.8); take(r, "\(wish)-j-details"); b.showsDetails = false
+        b.takeBack(); change(3, "name", "Zoë O'Hara"); change(5, "status", "archived"); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.4); take(r, "\(wish)-k-saved"); change(3, "age", "old"); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.4); take(r, "\(wish)-l-not-saved"); b.takeBack()
+        r.window.setContentSize(NSSize(width: 740, height: 480)); b.add(.test("status", .is, "active")); _ = await r.wait { !b.isBusy }; change(1, "name", "Ida"); change(2, "name", "Max"); await r.pause(0.6); take(r, "\(wish)-m-half"); r.window.setContentSize(NSSize(width: 560, height: 400)); await r.pause(0.6); take(r, "\(wish)-n-least"); b.takeBack(); r.model.machineNames = ["warehouse-dev", "reports-dev"]; r.model.databases.add(); await r.pause(0.6); take(r, "\(wish)-o-form")
+    }
     @Test func server() async {
         let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
         for n in ["app_db_0", "audit_log", "auth_service"] + (101...116).map({ "client_\($0)" }) { LivePostgres.run("createdb", ["-h", LivePostgres.folder, "-U", "me", "-T", "pattern", n], LivePostgres.folder) }

@@ -28,6 +28,8 @@ public struct RowChange: Equatable, Sendable {
     public mutating func remove() { kind = .gone; values = [] }
     /// It is all as it was.
     public var isEmpty: Bool { kind == .values && values.isEmpty }
+    /// How many things are different.
+    public var count: Int { kind == .values ? values.count : 1 }
     /// Whether a row on screen is the one this is about.
     public func fits(_ other: [String: String?]) -> Bool { kind != .new && facts.identity.allSatisfy { n in if case let v?? = other[n] { v == row[n] ?? nil } else { false } } }
 

@@ -54,6 +54,13 @@ import Testing
         #expect(home.read("s/logs/abcd2345.log") == nil, "and what was noted about it")
     }
 
+    /// Closed in the very moment it opens. It would go on unseen, and come back with the next start of the app.
+    @Test func endsOneThatIsOnlyOnItsWay() {
+        let home = TestHome([".zshrc": "PS1='> '"]), keeper = Keeper.forTests(home); defer { keeper.running().forEach { keeper.end($0.id) }; home.remove() }
+        let isEnded = DispatchSemaphore(value: 0); DispatchQueue.global().async { keeper.end("abcd2345", within: 3); isEnded.signal() }
+        usleep(150_000); let t = open("abcd2345", keeper, home); isEnded.wait(); #expect(t.wait(3) { t.exit != nil } && keeper.running().isEmpty)
+    }
+
     @Test func throwsAwayNotesAboutTerminalsThatAreGone() {
         let home = TestHome(["s/logs/aaaa2345.log": "x", "s/logs/bbbb2345.log": "x", "s/logs/zmx.log": "x", "s/aaaa2345": ""]), keeper = Keeper.forTests(home); defer { home.remove() }
         keeper.tidyUp(keeping: ["aaaa2345"])

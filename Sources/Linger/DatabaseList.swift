@@ -55,12 +55,12 @@ private struct DatabaseRow: View {
     @Environment(\.theme) private var theme
     @State private var isHovered = false
     var body: some View {
-        let databases = model.databases, isShown = databases.shown?.entry == database.name, all = databases.browsers(of: database.name), now = databases.current(database), isInTransaction = all.contains(where: \.isInTransaction), ink = database.isCareful ? theme.error.color : theme.text.color
+        let databases = model.databases, isShown = databases.shown?.entry == database.name, all = databases.browsers(of: database.name), now = databases.current(database), isInTransaction = all.contains(where: \.isInTransaction), unsaved = all.reduce(0) { $0 + $1.unsaved }, ink = database.isCareful ? theme.error.color : theme.text.color
         Button { if NSEvent.modifierFlags.contains(.command) { databases.open(now, beside: true) } else { databases.browse(database.name) } } label: {
             HStack(spacing: 8) {
                 Image(systemName: database.isCareful ? "lock" : "cylinder.split.1x2").font(.system(size: 11)).foregroundStyle(database.isCareful ? theme.error.color : theme.muted.color).frame(width: 14)
                 Text(database.name).font(.system(size: 13, weight: isShown ? .semibold : .medium)).foregroundStyle(ink).lineLimit(1).layoutPriority(1)
-                Text(isInTransaction ? "open transaction" : now.detail).font(.system(size: 11)).foregroundStyle(isInTransaction ? theme.text.color : theme.muted.color).lineLimit(1).truncationMode(.tail)
+                Text(isInTransaction ? "open transaction" : unsaved == 1 ? "1 change not saved" : unsaved > 1 ? "\(unsaved) changes not saved" : now.detail).font(.system(size: 11)).foregroundStyle(isInTransaction || unsaved > 0 ? theme.text.color : theme.muted.color).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8).frame(height: 30)
@@ -188,7 +188,7 @@ private struct ServerList: View {
 private struct TableList: View {
     let model: Model, browser: Browser, catalog: Catalog
     var body: some View {
-        Finder(prompt: "Find a table", none: "There are no tables in it yet.", noneFound: "No table has a name like that.", groups: groups, go: { browser.go(to: $0) }, leave: { model.focusTerminal() }, current: browser.page.table, isFirst: browser.page.sql.isEmpty) { t, isShown, isChosen in
+        Finder(prompt: "Find a table", none: "There are no tables in it yet.", noneFound: "No table has a name like that.", groups: groups, go: { browser.go(to: $0) }, leave: { model.focusTerminal() }, current: browser.page.table, isFirst: browser.page.sql.isEmpty && browser.sql.isEmpty && !browser.isBeingWritten) { t, isShown, isChosen in
             ListRow(sign: t.isView ? "eye" : "tablecells", title: t.name, detail: t.rows.map { shortCount($0) } ?? "", isShown: isShown, isChosen: isChosen) { browser.go(to: t) }
                 .opacity(t.isReadable ? 1 : 0.5).help([t.isReadable ? nil : "You may not read this one.", t.note].compactMap(\.self).joined(separator: "\n"))
                 .contextMenu {

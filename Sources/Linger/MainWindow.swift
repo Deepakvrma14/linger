@@ -41,7 +41,7 @@ final class LingerWindow: NSWindow {
             guard let self else { return }
             root.showPanel()
             // What covers the terminals takes the keyboard away from them as well.
-            if [.overview, .welcome].contains(self.model.panel) { window.makeFirstResponder(nil) }
+            if [.overview, .welcome].contains(self.model.panel) || self.model.panel == .question && self.model.showsDatabase { window.makeFirstResponder(nil) }
         }
         model.showWindow = { [weak self] in self?.show() }
         model.focusTerminal = { [weak self] in self?.focusTerminal() }
@@ -65,7 +65,7 @@ final class LingerWindow: NSWindow {
 
     /// Whoever writes an answer keeps the keyboard.
     func focusTerminal() {
-        guard model.panel == nil || model.panel == .question && model.writing == nil else { return }
+        guard model.panel == nil || model.panel == .question && model.writing == nil && !model.showsDatabase else { return }
         if model.showsDatabase { root.browser.focus() } else if let v = model.selectedController?.view, v.window === window { window.makeFirstResponder(v) }
     }
 

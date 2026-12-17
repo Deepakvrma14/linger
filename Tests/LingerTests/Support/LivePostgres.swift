@@ -10,6 +10,10 @@ enum LivePostgres {
     nonisolated(unsafe) private static var folderToStop = ""
 
     static let folder: String = {
+        for old in (try? FileManager.default.contentsOfDirectory(atPath: "/private/tmp")) ?? [] where old.hasPrefix("lgpg-") {
+            guard let tests = pid_t(old.dropFirst(5)), Leftover.isGone(tests) else { continue }
+            let folder = "/private/tmp/" + old; _ = Command.run(programs + "/pg_ctl", ["-D", folder + "/data", "-m", "immediate", "stop"], environment: ["PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": folder], seconds: 20); try? FileManager.default.removeItem(atPath: folder)
+        }
         let folder = "/private/tmp/lgpg-\(getpid())"; try? FileManager.default.removeItem(atPath: folder); try! FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         run("initdb", ["-D", folder + "/data", "-A", "trust", "-U", "me", "--no-sync", "--no-locale", "-E", "UTF8"], folder)
         run("pg_ctl", ["-D", folder + "/data", "-l", folder + "/log", "-w", "-o", "-c listen_addresses='' -c unix_socket_directories=\(folder) -c fsync=off -c autovacuum=off -c timezone=UTC -c max_connections=200", "start"], folder)

@@ -177,7 +177,7 @@ import SwiftUI
     }
 
     func quit() {
-        if let q = workspace.quick { if q.isWorthKeeping { workspace.keepQuick() } else { workspace.quick = nil; keeper.end(q.id) } }
+        if let q = workspace.quick { if q.isWorthKeeping { workspace.keepQuick() } else { workspace.quick = nil; keeper.end(q.id, within: 0.5) } }
         saveNow(); knowledge.saveNow(); controllers.values.forEach { $0.leave() }; databases.leaveAll(); tunnels.leave()
     }
 
@@ -280,7 +280,7 @@ import SwiftUI
 
     func select(_ id: String, byHand: Bool = true) {
         guard workspace[id] != nil else { return }
-        if byHand { attention.endRound() }
+        if byHand { attention.endRound(); cameFromDatabase = false }
         if isQuick(id) { if panel != nil { putAway() }; showQuick(); return }
         tab = .terminals; if panel != nil { putAway() }
         if workspace.selected != id { workspace.selected = id; onArrange() }
@@ -323,7 +323,7 @@ import SwiftUI
     func close(_ id: String) {
         guard let t = workspace[id] else { return }
         let wasSelected = workspace.selected == id
-        if case .machine = t.place { machines.end(t) } else { DispatchQueue.global(qos: .userInitiated).async { [keeper] in keeper?.end(id) } }
+        if case .machine = t.place { machines.end(t) } else { DispatchQueue.global(qos: .userInitiated).async { [keeper] in keeper?.end(id, within: 3) } }
         forget(id)
         if wasSelected { focusTerminal() }
     }
@@ -500,7 +500,13 @@ import SwiftUI
     /// Where you are right now.
     var front: String? { isQuickInFront() ? workspace.quick?.id : showsDatabase ? nil : workspace.selected }
     /// `start`: where you were before the window came forward, which puts the quick terminal away.
-    func jump(from start: String? = nil) { if let id = attention.jump(workspace, from: start ?? front) { select(id, byHand: false) } else { beep() } }
+    func jump(from start: String? = nil) {
+        let isInDatabase = showsDatabase && !isQuickInFront()
+        if let id = attention.jump(workspace, from: start ?? front ?? (isInDatabase ? "database" : nil)) { if isInDatabase { cameFromDatabase = true }; select(id, byHand: false) }
+        else if cameFromDatabase, !isInDatabase, databases.shown != nil { cameFromDatabase = false; tab = .databases } else { beep() }
+    }
+    /// The round began there, so that is where it ends.
+    @ObservationIgnored private var cameFromDatabase = false
 
     // MARK: Questions
 

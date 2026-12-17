@@ -51,7 +51,7 @@ import LingerCore
             item("Databases", #selector(AppDelegate.showDatabases), "d", [.command, .shift]), line(),
             item("Back", #selector(AppDelegate.goBack), "["), item("Forward", #selector(AppDelegate.goForward), "]"), item("Reload", #selector(AppDelegate.reloadRows), "r"), item("Overview", #selector(AppDelegate.databaseOverview)), line(),
             item("Show Details", #selector(AppDelegate.toggleDetails)), item("Show Structure", #selector(AppDelegate.toggleStructure)), line(),
-            item("Save All Rows as CSV…", #selector(AppDelegate.saveRows), "s"), item("Open in a Terminal", #selector(AppDelegate.databaseInTerminal)),
+            item("Save Changes", #selector(AppDelegate.saveChanges), "s"), item("Save All Rows as CSV…", #selector(AppDelegate.saveRows), "s", [.command, .shift]), item("Open in a Terminal", #selector(AppDelegate.databaseInTerminal)),
         ])
         menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", to: nil), item("Zoom", #selector(NSWindow.performZoom(_:)), to: nil), line(), item("Linger", #selector(AppDelegate.showMain))])
         NSApp.windowsMenu = bar.items.last?.submenu

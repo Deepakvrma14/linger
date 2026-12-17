@@ -7,8 +7,6 @@ import UniformTypeIdentifiers
     @ObservationIgnored unowned let model: Model
     private(set) var file = DatabaseFile("")
     private(set) var exists = false
-    /// Nothing can be changed in the window, in any of them.
-    @ObservationIgnored var onlyLooks = false
     @ObservationIgnored private var readAt: Date?
 
     init(model: Model) { self.model = model; refresh() }
@@ -36,9 +34,10 @@ import UniformTypeIdentifiers
     func allowsChanges(_ t: TerminalRecord) -> Bool { t.allowsChanges ?? !t.startedCareful }
     var path: String { shortPath(url.path, home: model.home) }
 
-    /// Reads the file again if it has changed.
+    /// Reads the file again if it has changed. It can be a link to one that is kept elsewhere, and then that is the one that changes.
     func refresh() {
-        let now = (try? FileManager.default.attributesOfItem(atPath: url.path)), at = now?[.modificationDate] as? Date
+        defer { renewOutdated() }
+        let now = (try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)), at = now?[.modificationDate] as? Date
         guard at != readAt else { return }
         readAt = at; exists = at != nil
         // It can hold passwords, so nobody else gets to read it.
@@ -58,7 +57,7 @@ import UniformTypeIdentifiers
         if form == nil || form?.original != nil { form = DatabaseForm(); form?.name = Self.usualNames.first { self[$0] == nil } ?? "" }
         model.panel = .database
     }
-    func change(_ d: Database, at place: DatabaseForm.Place = .host) { var f = DatabaseForm(); f.take(d); f.original = d.name; f.place = place; form = f; model.panel = .database }
+    func change(_ d: Database, at place: DatabaseForm.Place = .host) { var f = DatabaseForm(); f.take(d); f.original = d.name; f.wasCareful = d.isCareful; f.place = place; form = f; model.panel = .database }
     func cancel() { form = nil; model.putAway() }
     /// False when there is no database in the text.
     @discardableResult func fill(from text: String) -> Bool {
@@ -68,7 +67,8 @@ import UniformTypeIdentifiers
         form!.take(d); form!.place = .name; return true
     }
 
-    @discardableResult func save() -> Bool {
+    /// `isSure`: what is open there may be lost.
+    @discardableResult func save(isSure: Bool = false) -> Bool {
         guard let f = form else { return false }
         func problem(_ text: String, _ place: DatabaseForm.Place) -> Bool { form?.problem = text; form?.place = place; return false }
         let name = plain(f.name.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")), limit: 60), host = f.host.trimmingCharacters(in: .whitespacesAndNewlines), port = f.port.trimmingCharacters(in: .whitespaces)
@@ -78,7 +78,9 @@ import UniformTypeIdentifiers
         if host.isEmpty { return problem("Where is it? The host is missing.", .host) }
         guard let number = port.isEmpty ? 5432 : Int(port), (1...65535).contains(number) else { return problem("The port has to be a number.", .port) }
         let d = Database(name: name, host: host, port: number, user: some(f.user), password: f.password.isEmpty ? nil : f.password, database: some(f.database), via: some(f.via ?? ""), isCareful: f.isCareful, settings: f.settings)
+        if !isSure, let old = f.original, let why = lost(with: browsers(of: old)) { model.ask("Connect to “\(old)” anew?", why, "Save and Open", true) { [weak self] in if $0 { self?.save(isSure: true) } }; return false }
         let before = f.original.flatMap { self[$0] }, new = DatabaseFile.saving(d, in: text, over: before?.name)
+        isFilling = true; defer { isFilling = false }
         guard DatabaseFile(new).databases.contains(d), write(new) else { return problem("This couldn’t be written to \(path).", .host) }
         form = nil
         if let old = f.original {
@@ -90,14 +92,16 @@ import UniformTypeIdentifiers
             }
             if isElsewhere { remember(name) { $0.databases = nil; $0.recentDatabases = nil } }
         }
-        browse(name); return true
+        isFilling = false; browse(name); return true
     }
+    /// What is open is closed right after this anyway.
+    @ObservationIgnored private var isFilling = false
 
     /// Takes it out of the list. Nothing happens to the database itself.
     func remove(_ d: Database) {
-        model.ask("Remove “\(d.name)” from the list?", "Its address\(d.password == nil ? "" : " and password") will be deleted from \(path). Nothing happens to the database itself.", "Remove", true) { [weak self] isSure in
-            guard let self, isSure, self.write(DatabaseFile.removing(d.name, from: self.text)) else { return }
-            self.disconnect(d.name)
+        model.ask("Remove “\(d.name)” from the list?", "Its address\(d.password == nil ? "" : " and password") will be deleted from \(path). Nothing happens to the database itself.\(lost(with: browsers(of: d.name)).map { " " + $0 } ?? "")", "Remove", true) { [weak self] isSure in
+            guard let self, isSure else { return }
+            let all = self.browsers(of: d.name); if self.write(DatabaseFile.removing(d.name, from: self.text)) { all.forEach(self.letGo) }
         }
     }
 
@@ -196,12 +200,35 @@ import UniformTypeIdentifiers
         remember(b.entry) { $0.databases?.removeAll { $0 == gone }; $0.recentDatabases?.removeAll { $0 == gone } }
         let entry = b.entry; b.close(); browsers[b.name] = nil; shown = nil; browse(entry).note("\(gone) isn’t there any more.")
     }
-    func disconnect(_ entry: String) { for b in browsers(of: entry) { leave(b) } }
-
-    /// Lets go of one, and of its connection.
-    func leave(_ b: Browser) { b.close(); browsers[b.name] = nil; if shown === b { shown = nil; model.onArrange(); model.look(); model.refreshLine(); model.focusTerminal() } }
-    /// Those with changes that would be lost.
-    var unfinished: [Browser] { browsers.values.filter(\.isInTransaction) }
+    /// Lets go of them, and of their connections. Asks when something would be lost with that.
+    func disconnect(_ entry: String) { leave(browsers(of: entry), entry) }
+    func leave(_ b: Browser) { leave([b], b.name) }
+    private func leave(_ all: [Browser], _ name: String) {
+        guard let why = lost(with: all) else { all.forEach(letGo); return }
+        model.ask("Disconnect “\(name)”?", why, "Disconnect", true) { [weak self] in if $0, let self { all.forEach(letGo) } }
+    }
+    private func letGo(_ b: Browser) { guard browsers[b.name] === b else { return }; b.close(); browsers[b.name] = nil; if shown === b { shown = nil; model.onArrange(); model.look(); model.refreshLine(); model.focusTerminal() } }
+    /// Those with something that would be lost.
+    var unfinished: [Browser] { browsers.values.filter(\.isUnfinished).sorted { $0.name < $1.name } }
+    /// What would be lost with these, in words.
+    func lost(with all: [Browser]) -> String? {
+        func names(_ some: [Browser]) -> String { some.map { "“\($0.name)”" }.formatted(.list(type: .and)) }
+        let open = all.filter(\.isInTransaction), busy = all.filter { $0.isChanging && !$0.isInTransaction && $0.saving == nil }; var words: [String] = []
+        if !open.isEmpty { words.append("A transaction is still open on \(names(open)), so what it has changed will be undone.") }
+        if !busy.isEmpty { words.append("Something is still being changed on \(names(busy)).") }
+        for b in all where b.unsaved > 0 { words.append(b.unsaved == 1 ? "1 change on “\(b.name)” isn’t saved." : "\(b.unsaved) changes on “\(b.name)” aren’t saved.") }
+        for b in all { if let file = b.saving { words.append("\(file) isn’t complete yet.") } }
+        return words.isEmpty ? nil : words.joined(separator: " ")
+    }
+    /// Those that lead somewhere else than the file says by now are opened anew, as soon as nothing would be lost with that.
+    private func renewOutdated() {
+        for b in browsers.values where !isFilling && b.isOutdated && !b.isUnfinished && browsers[b.name] === b {
+            b.close(); browsers[b.name] = nil
+            guard shown === b else { continue }
+            let new = Browser(b.name, model: model); browsers[b.name] = new; shown = new; new.come(from: b, isChosen: true)
+            new.note("Connected anew, because the file says something else about it now."); model.onArrange(); model.refreshLine()
+        }
+    }
     var open: [Browser] { (shown.map { [$0] } ?? []) + browsers.values.filter { $0 !== shown } }
     func leaveAll() { saveMemories(); for b in browsers.values { b.close() } }
     /// After waking up or on a new network, connections only look alive.
@@ -217,7 +244,12 @@ import UniformTypeIdentifiers
         let work = DispatchWorkItem { [weak self] in self?.saveMemories() }
         saving = work; DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
-    private func saveMemories() { saving?.cancel(); saving = nil; try? memories.save(remembered) }
+    /// A statement with a password in it is only there for as long as the app is. It never gets into a file.
+    private func saveMemories() {
+        saving?.cancel(); saving = nil
+        try? memories.save(remembered.mapValues { m in var m = m; m.history.removeAll { holdsSecret($0.text) }; if let l = m.last, l.conditions.contains(where: Self.isSecret) { m.last = nil }; return m })
+    }
+    private static func isSecret(_ c: Condition) -> Bool { switch c { case .sql(let text): holdsSecret(text); case .test(let column, _, let value): !value.isEmpty && holdsSecret("\(column) = '\(value)'") } }
 
     @ObservationIgnored private var library: PostgresLibrary?
     func theLibrary() async -> PostgresLibrary? {
