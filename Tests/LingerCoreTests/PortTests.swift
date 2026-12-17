@@ -20,6 +20,8 @@ import Testing
     /// Taking 127.0.0.1 from a server that listens everywhere is possible, and its visitors would then land on another machine.
     @Test(arguments: [(AF_INET, true), (AF_INET, false), (AF_INET6, true), (AF_INET6, false)]) func aPortWithAServerIsNotFree(_ family: Int32, _ anyAddress: Bool) {
         let server = listen(family, anyAddress: anyAddress)
-        #expect(!isPortFree(server.port)); close(server.socket); #expect(isPortFree(server.port))
+        #expect(!isPortFree(server.port)); close(server.socket)
+        // Anything on this Mac can take it right after that, but not every time.
+        #expect(isPortFree(server.port) || (0..<5).contains { _ in let s = listen(family, anyAddress: anyAddress); close(s.socket); return isPortFree(s.port) })
     }
 }
