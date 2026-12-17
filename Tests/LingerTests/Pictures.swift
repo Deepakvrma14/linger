@@ -37,6 +37,14 @@ extension Windows {
         b.takeBack(); change(3, "name", "Zoë O'Hara"); change(5, "status", "archived"); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.4); take(r, "\(wish)-k-saved"); change(3, "age", "old"); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.4); take(r, "\(wish)-l-not-saved"); b.takeBack()
         r.window.setContentSize(NSSize(width: 740, height: 480)); b.add(.test("status", .is, "active")); _ = await r.wait { !b.isBusy }; change(1, "name", "Ida"); change(2, "name", "Max"); await r.pause(0.6); take(r, "\(wish)-m-half"); r.window.setContentSize(NSSize(width: 560, height: 400)); await r.pause(0.6); take(r, "\(wish)-n-least"); b.takeBack(); r.model.machineNames = ["warehouse-dev", "reports-dev"]; r.model.databases.add(); await r.pause(0.6); take(r, "\(wish)-o-form")
     }
+    /// What is asked before rows elsewhere go along with a deletion.
+    @Test func deleting() async {
+        let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
+        let r = Rig { $0.theme = wish }; defer { r.end() }; let name = LivePostgres.shopOfItsOwn(); _ = LivePostgres.psql(name, "create table bills (id int primary key, order_id bigint references orders on delete set null); insert into bills select i, i from generate_series(1, 50) i")
+        r.home.write("config/databases.conf", "[dev]\nhost = \(LivePostgres.folder)\nuser = me\ndatabase = \(name)\n"); r.model.databases.refresh(); let b = r.model.databases.browse("dev"); _ = await r.wait { b.phase == .open }; b.go(to: b.catalog!.find(schema: nil, name: "orders")!); _ = await r.wait { !b.isBusy }
+        b.deleteRows(2...4); r.window.makeFirstResponder(r.main.browserView.grid.rows); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.5); take(r, "\(wish)-s-along"); r.window.setContentSize(NSSize(width: 740, height: 480)); await r.pause(0.5); take(r, "\(wish)-t-along-narrow")
+        r.window.setContentSize(NSSize(width: 1180, height: 740)); await r.pause(0.8); b.save(); _ = await r.wait { !b.isBusy }; await r.pause(0.5); take(r, "\(wish)-u-along-done")
+    }
     @Test func server() async {
         let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
         for n in ["app_db_0", "audit_log", "auth_service"] + (101...116).map({ "client_\($0)" }) { LivePostgres.run("createdb", ["-h", LivePostgres.folder, "-U", "me", "-T", "pattern", n], LivePostgres.folder) }

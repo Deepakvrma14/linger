@@ -35,6 +35,11 @@ extension Windows {
         r.model.tab = .terminals; #expect(v.isHidden && r.focus == id && !r.model.showsDatabase); r.model.tab = .databases; #expect(!v.isHidden && r.window.firstResponder === grid.rows)
         r.model.select(id); #expect(v.isHidden && r.focus == id && r.model.tab == .terminals); r.model.databases.browse("dev"); #expect(!v.isHidden && b.page.table?.name == "users"); r.model.closeFront(); #expect(v.isHidden && r.model.workspace.terminals.count == 1, "⌘W leads back and closes nothing")
     }
+    @Test func pressingTwiceIsNoAnswer() async {
+        defer { r.end(); Browser.readingTime = 0 }; let own = LivePostgres.shopOfItsOwn(); await start(["dev": own]); Browser.readingTime = 0.7; func now() -> String { LivePostgres.psql(own, "select name from users where id = 2") }
+        b.page.cursor = GridPlace(row: 1, column: column("name")); r.key("\r", 36); grid.editor?.text = "Mine"; _ = LivePostgres.psql(own, "update users set name = 'Theirs' where id = 2"); v.saveChanges(); await settle(); #expect(b.problem?.text.contains("Theirs") == true && b.unsaved == 1)
+        v.saveChanges(); await settle(); #expect(now() == "Theirs" && b.unsaved == 1 && b.problem != nil, "nobody can have read it so soon"); b.run(); await settle(); #expect(now() == "Theirs" && b.unsaved == 1); await r.pause(0.75); v.saveChanges(); await settle(); #expect(now() == "Mine" && b.unsaved == 0)
+    }
     @Test func whatIsBeingWrittenInACellCountsWhenLeaving() async {
         defer { r.end() }; await start(); let d = r.model.databases, app = AppDelegate(); app.use(r.model, r.main); var asked: [String] = []; r.model.ask = { title, text, _, _, then in asked.append(title + " " + text); then(false) }
         #expect(app.lostByQuitting() == nil); b.page.cursor = GridPlace(row: 1, column: column("name")); grid.edit(); #expect(grid.editor?.hasKeyboard == true); await press("x")

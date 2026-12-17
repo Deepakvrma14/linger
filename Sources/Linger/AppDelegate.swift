@@ -155,7 +155,7 @@ import SwiftUI
     @objc func toggleDetails() { model.frontBrowser?.showsDetails.toggle() }
     @objc func toggleStructure() { model.frontBrowser?.page.showsStructure.toggle() }
     @objc func saveRows() { model.frontBrowser?.askWhereToSave() }
-    @objc func saveChanges() { main.browserView.saveChanges() }
+    @objc func saveChanges() { if NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) != true { main.browserView.saveChanges() } }
     @objc func databaseInTerminal() { if let d = model.frontBrowser?.database { model.databases.open(d) } }
     /// For the tests, in which nothing is launched.
     func use(_ model: Model, _ main: MainWindowController) { self.model = model; self.main = main }

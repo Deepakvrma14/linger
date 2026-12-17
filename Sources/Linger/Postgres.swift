@@ -67,6 +67,8 @@ final class Postgres: @unchecked Sendable {
         /// What the server said besides.
         var notes: [String] = []
         var seconds = 0.0
+        /// What went along with the deletions up to here.
+        var along: [Along] = []
     }
     struct Problem: Error, Equatable {
         var text: String
@@ -83,9 +85,11 @@ final class Postgres: @unchecked Sendable {
         var index: Int? = nil
         /// What stands there by now, when that is the problem.
         var found: [String?]? = nil
+        /// What goes along, when that is.
+        var along: [Along] = []
         var isTooSlow: Bool { code == "57014" && !wasStopped }
         /// Codes of our own, about changes that have to hit one certain row.
-        static let gone = "row gone", changed = "row changed", several = "several rows", refused = "row refused"
+        static let gone = "row gone", changed = "row changed", several = "several rows", refused = "row refused", more = "more rows"
         /// Stopped before it was even sent.
         static let stopped = Problem(text: "Stopped.", code: "not sent", wasStopped: true)
         var wasSent: Bool { code != Problem.stopped.code }
@@ -232,44 +236,90 @@ final class Postgres: @unchecked Sendable {
 
     /// A change of our own that has to hit exactly one row. `check` gets what stands there now and keeps it from changing, and that has to be what is expected.
     /// `look` only asks whether the row is there.
-    struct Edit: Equatable, Sendable { var sql: String, check: String? = nil, expected: [String?] = [], look: String? = nil }
+    struct Edit: Equatable, Sendable { var sql: String, check: String? = nil, expected: [String?] = [], look: String? = nil, table: UInt32 = 0, isDeletion = false }
+    /// Rows that nobody has chosen, and that are deleted or changed because others are: by a link between the tables, or by a trigger.
+    struct Along: Equatable, Sendable { var table: String, gone = 0, changed = 0 }
     /// Makes all of them, or none. `patience`: how long it waits for a row that someone else is changing.
-    func edit(_ all: [Edit], patience: Double = 10) async throws(Problem) -> [Answer] {
+    /// `along`: what someone knows will go along with their deletions. When it is more than that, nothing is done. Nil when it doesn't matter.
+    func edit(_ all: [Edit], along known: [Along]? = [], patience: Double = 10) async throws(Problem) -> [Answer] {
         try await work { [self] in
             guard transaction != .failed else { return .failure(.isBroken) }
-            let isInside = transaction == .open; var done: [Answer] = [], hasBegun = false, start = isInside ? "savepoint linger_run" : "begin; set local lock_timeout = \(Int(patience * 1000))"
+            let isInside = transaction == .open, isWatched = known != nil && all.contains(where: \.isDeletion); var done: [Answer] = [], hasBegun = false, before: [String: Tally] = [:], start = isInside ? "savepoint linger_run" : "begin; set local lock_timeout = \(Int(patience * 1000))"
             let refused = Problem(text: "The database didn’t take this change.", hint: "A trigger or a rule there prevents it.", code: Problem.refused)
             func wrong(_ n: Int, _ e: Edit) -> Problem {
                 guard n == 0 else { return Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
                 // Not every row that is there can be changed.
                 switch e.look.map({ tell($0) }) { case .success(let a)? where !a.rows.isEmpty: return refused; case .failure(let p)?: return p; default: return Problem(text: "This row isn’t there any more.", code: Problem.gone) }
             }
-            func make(_ e: Edit) -> Result<Answer, Problem> {
-                let first = [start, e.check ?? ""].filter { !$0.isEmpty }.joined(separator: "; "); start = ""
-                if !first.isEmpty {
-                    switch tell(first) {
-                    case .failure(var p): p.position = nil; hasBegun = hasBegun || p.wasSent; return .failure(p)
-                    case .success(let a): hasBegun = true; if e.check != nil { guard a.rows.count == 1 else { return .failure(wrong(a.rows.count, e)) }; if a.rows[0] != e.expected { return .failure(Problem(text: "Someone has changed this meanwhile.", code: Problem.changed, found: a.rows[0])) } }
-                    }
-                }
-                return one(e.sql, .max).flatMap { a in let words = a.command.split(separator: " "), n = words.last.flatMap { Int($0) } ?? 0; return n == 1 ? .success(a) : .failure(n == 0 && words.first == "INSERT" ? refused : wrong(n, e)) }
+            func undo(_ p: Problem, _ i: Int?) -> Result<[Answer], Problem> {
+                var p = p; if isOpen, hasBegun { _ = tell(isInside ? Self.undo : "rollback", isLast: true) }
+                if p.code == "55P03" { p = Problem(text: "Someone else is changing this row right now. Try again in a moment.", code: p.code) }
+                p.index = i; return .failure(p)
             }
+            /// Nil when all is well.
+            func check(_ e: Edit) -> Problem? {
+                let first = [start, e.check ?? ""].filter { !$0.isEmpty }.joined(separator: "; "); start = ""
+                guard !first.isEmpty else { return nil }
+                switch tell(first) {
+                case .failure(var p): p.position = nil; hasBegun = hasBegun || p.wasSent; return p
+                case .success(let a):
+                    hasBegun = true; guard e.check != nil else { return nil }
+                    guard a.rows.count == 1 else { return wrong(a.rows.count, e) }
+                    return a.rows[0] == e.expected ? nil : Problem(text: "Someone has changed this meanwhile.", code: Problem.changed, found: a.rows[0])
+                }
+            }
+            func make(_ e: Edit) -> Result<Answer, Problem> {
+                one(e.sql, .max).flatMap { a in let words = a.command.split(separator: " "), n = words.last.flatMap { Int($0) } ?? 0; return n == 1 ? .success(a) : .failure(n == 0 && words.first == "INSERT" ? refused : wrong(n, e)) }
+            }
+            // All rows that are to go have to be there at the beginning. One of them can take another one along.
+            for (i, e) in all.enumerated() where e.isDeletion { if let p = check(e) { return undo(p, i) } }
+            if isWatched { switch tally() { case .success(let t): before = t; case .failure(let p): return undo(p, nil) } }
             for (i, e) in all.enumerated() {
+                if !e.isDeletion, let p = check(e) { return undo(p, i) }
                 switch make(e) {
                 case .success(let a): done.append(a)
-                case .failure(var p):
-                    if isOpen, hasBegun { _ = tell(isInside ? Self.undo : "rollback", isLast: true) }
-                    if p.code == "55P03" { p = Problem(text: "Someone else is changing this row right now. Try again in a moment.", code: p.code) }
-                    p.index = i; return .failure(p)
+                case .failure(let p) where p.code == Problem.gone && e.isDeletion && all[..<i].contains(where: \.isDeletion): done.append(Answer())
+                case .failure(let p): return undo(p, i)
                 }
             }
             guard !all.isEmpty else { return .success([]) }
+            if isWatched, let known {
+                switch tally() {
+                case .failure(let p): return undo(p, nil)
+                case .success(let now):
+                    let along = Self.along(before, now, all); done[done.count - 1].along = along
+                    if !along.allSatisfy({ a in known.contains { $0.table == a.table && $0.gone >= a.gone && $0.changed >= a.changed } }) {
+                        let mine = all.indices.filter { all[$0].isDeletion }; return undo(Problem(text: "Other rows go along with this.", code: Problem.more, along: along), mine.count == 1 ? mine[0] : nil)
+                    }
+                }
+            }
             // From here on there is no way back, so this is the last moment to stop.
             if state.withLockUnchecked({ $0.isStopped }) { _ = tell(isInside ? Self.undo : "rollback", isLast: true); return .failure(.stopped) }
             // Some rules are only checked here, and then nothing is kept.
             if case .failure(var p) = tell(isInside ? Self.keep : "commit", isLast: true) { p.isUnknown = p.isLost && !isInside; return .failure(p) }
             return .success(done)
         }
+    }
+
+    /// `line`: the table and those it is a part of.
+    private struct Tally { var name: String, line: Set<UInt32>, gone: Int, changed: Int }
+    /// How many rows of each table have been deleted on this connection so far, whatever did it, and how many were changed where a link is emptied when its row goes.
+    private func tally() -> Result<[String: Tally], Problem> {
+        tell("""
+        with recursive up(id, top, step) as (
+          select c.oid, c.oid, 0 from pg_class c where c.relkind = 'r' and c.oid >= 16384 and c.relpersistence <> 't' and pg_stat_get_xact_tuples_deleted(c.oid) + pg_stat_get_xact_tuples_updated(c.oid) > 0
+          union all select u.id, i.inhparent, u.step + 1 from up u join pg_inherits i on i.inhrelid = u.top)
+        select id::bigint, (array_agg(top::regclass::text order by step desc))[1], array_to_string(array_agg(top::bigint), ' '), pg_stat_get_xact_tuples_deleted(id),
+          case when exists(select from pg_constraint k where k.conrelid = id and k.contype = 'f' and k.confdeltype in ('n', 'd')) then pg_stat_get_xact_tuples_updated(id) else 0 end
+        from up group by id
+        """).map { a in Dictionary(a.rows.map { r in (r[0] ?? "", Tally(name: r[1] ?? "", line: Set((r[2] ?? "").split(separator: " ").compactMap { UInt32($0) }), gone: Int(r[3] ?? "") ?? 0, changed: Int(r[4] ?? "") ?? 0)) }, uniquingKeysWith: { $1 }) }
+    }
+    /// What has happened in between, without what was asked for. The most comes first.
+    private static func along(_ before: [String: Tally], _ now: [String: Tally], _ asked: [Edit]) -> [Along] {
+        var all: [String: Along] = [:]
+        for (id, n) in now { all[n.name, default: Along(table: n.name)].gone += n.gone - (before[id]?.gone ?? 0); all[n.name]!.changed += n.changed - (before[id]?.changed ?? 0) }
+        for e in asked { if let name = now.values.first(where: { $0.line.contains(e.table) })?.name { if e.isDeletion { all[name]!.gone -= 1 } else if e.check != nil { all[name]!.changed -= 1 } } }
+        return all.values.map { Along(table: $0.table, gone: max(0, $0.gone), changed: max(0, $0.changed)) }.filter { $0.gone + $0.changed > 0 }.sorted { ($0.gone, $0.changed, $1.table) > ($1.gone, $1.changed, $0.table) }
     }
 
     /// Runs something that only looks. The server itself makes sure of that, and of the time it may take. All of it goes there and back in one step.

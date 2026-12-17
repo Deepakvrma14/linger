@@ -62,8 +62,8 @@ If a server has several databases, the menu above the tables leads from one to t
 | Arrow in a linked cell, or ⌘-click | Goes to the row it names. ⌘[ leads back |
 | Space | Everything in this row |
 | Return, or a double-click | Change the value. Tab goes on to the next one. Nothing is sent yet |
-| ⌫ | Empties the chosen values, or deletes the rows that are chosen by their number |
-| ⌘S | Saves what you have changed, all of it or nothing. *Put Back* undoes that |
+| ⌫ | Empties the chosen values, or deletes the rows that are chosen by their number. If rows in other tables would go with them, you are asked first |
+| ⌘S | Saves what you have changed, all of it or nothing. *Put Back* undoes that, except for deleted rows |
 | Esc, or ⌘Z | Takes back the last change |
 | ⌘L | Write SQL. Return runs it, ⌥Return makes a new line, ↑ brings back earlier ones |
 | ⌘F | Search the rows |

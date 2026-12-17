@@ -7,7 +7,7 @@ import Testing
 extension Windows {
 @MainActor @Suite(.serialized, .enabled(if: LivePostgres.isInstalled)) struct BrowserTests {
     func open(_ name: String = "dev", _ databases: [String: String] = [:], _ more: String = "") async -> (Rig, Browser) {
-        let r = Rig(), all = databases.isEmpty ? [name: "shop"] : databases
+        let r = Rig(), all = databases.isEmpty ? [name: "shop"] : databases; Browser.readingTime = 0
         r.home.write("config/databases.conf", all.sorted { $0.key < $1.key }.map { "[\($0.key)]\nhost = \(LivePostgres.folder)\nuser = me\ndatabase = \($0.value)\n\(more)\n" }.joined())
         r.model.databases.refresh(); let b = r.model.databases.browse(name); #expect(await r.wait { b.phase == .open }, "\(b.phase)"); return (r, b)
     }

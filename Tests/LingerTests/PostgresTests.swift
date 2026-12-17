@@ -87,6 +87,42 @@ import os
         let wrong = await edit(p, rename(2, from: "Chitra Iyer", to: "A"), .init(sql: "update users set age = 'old' where id = 3")); #expect(wrong?.index == 1 && wrong?.code == "22P02" && wrong?.position == 24 && names() == "Chitra Iyer,Dev Okafor", "\(String(describing: wrong))")
         #expect(await edit(p, rename(2, from: "Chitra Iyer", to: "A"), rename(3, from: "Dev Okafor", to: "B"), rename(2, from: "A", to: "C")) == nil); #expect(names() == "C,B"); p.close()
     }
+    /// Shops with desks, and notes that only lose their desk. A tree, a table in parts, and one with a child of the old kind.
+    private static let linked = #"""
+    create table shops (id int primary key); create table desks (id int primary key, shop int references shops on delete cascade); create table notes (id int primary key, desk int references desks on delete set null);
+    insert into shops values (1), (2), (3); insert into desks values (11, 1), (12, 1), (21, 2); insert into notes values (111, 11), (112, 11), (121, 12), (211, 21);
+    create table tree (id int primary key, parent int references tree on delete cascade); insert into tree values (1, null), (2, 1), (3, 2), (4, 1), (5, null);
+    create table parts (id int primary key) partition by range (id); create table parts_low partition of parts for values from (0) to (10); create table parts_high partition of parts for values from (10) to (20); insert into parts values (1), (2), (11), (12), (13);
+    create table bits (id int primary key, part int references parts on delete cascade); insert into bits values (1, 1), (2, 11), (3, 12);
+    create table old (id int primary key); create table old_child (primary key (id)) inherits (old); insert into old_child values (1), (2);
+    create table log (id int generated always as identity primary key, what text); create table doors (id int primary key); create table keys (id int primary key, door int); insert into doors values (1), (2); insert into keys values (1, 1), (2, 1), (3, 2);
+    create function tidy() returns trigger language plpgsql as $$ begin delete from keys where door = old.id; insert into log (what) values ('a door'); update log set what = 'the door'; return old; end $$; create trigger tidy after delete on doors for each row execute function tidy();
+    """#
+    @Test func saysWhatGoesAlongWithADeletion() async throws {
+        let name = LivePostgres.shopOfItsOwn(); _ = LivePostgres.psql(name, Self.linked); let p = try await connect(name); func rows(_ t: String) -> String { LivePostgres.psql(name, "select count(*) from \(t)") }
+        func gone(_ t: String, _ id: Int) -> Postgres.Edit { .init(sql: "delete from \(t) where id = \(id)", check: "select from \(t) where id = \(id) for update", table: UInt32(LivePostgres.psql(name, "select '\(t)'::regclass::oid"))!, isDeletion: true) }
+        func along(_ all: Postgres.Edit..., known: [Postgres.Along]? = []) async -> [Postgres.Along]? { do { return try await p.edit(all, along: known).last?.along } catch { #expect(error.code == Postgres.Problem.more && p.transaction == .none, "\(error)"); return error.along } }
+        // Desks go with their shop, over two steps, and the notes lose their desk.
+        let first = await along(gone("shops", 1)); #expect(first == [.init(table: "desks", gone: 2), .init(table: "notes", changed: 3)] && rows("shops") == "3" && rows("desks") == "3", "\(String(describing: first))")
+        #expect(await along(gone("shops", 1), gone("shops", 2)) == [.init(table: "desks", gone: 3), .init(table: "notes", changed: 4)]); _ = LivePostgres.psql(name, "insert into desks values (13, 1)")
+        #expect(await along(gone("shops", 1), known: first) == [.init(table: "desks", gone: 3), .init(table: "notes", changed: 3)], "it has become more since"); #expect(rows("shops") == "3"); _ = LivePostgres.psql(name, "delete from desks where id in (12, 13)")
+        #expect(await along(gone("shops", 1), known: first) == [.init(table: "desks", gone: 1), .init(table: "notes", changed: 2)] && rows("shops") == "2" && rows("desks") == "1", "less than that is fine, and what is said then is what has happened")
+        // Nothing else, so there is nothing to say.
+        #expect(await along(gone("shops", 3)) == [] && rows("shops") == "1"); #expect(await along(gone("shops", 2), known: nil) == [] && rows("desks") == "0", "nobody wanted to know")
+        // Rows of the same table. Whoever has chosen them knows.
+        #expect(await along(gone("tree", 1)) == [.init(table: "tree", gone: 3)]); #expect(await along(gone("tree", 1), gone("tree", 2)) == [.init(table: "tree", gone: 2)] && rows("tree") == "5"); #expect(await along(gone("tree", 1), gone("tree", 2), gone("tree", 3), gone("tree", 4)) == [] && rows("tree") == "1")
+        // The row itself isn't one of them, wherever it is kept.
+        #expect(await along(gone("parts", 2)) == [] && rows("parts") == "4"); #expect(await along(gone("parts", 1)) == [.init(table: "bits", gone: 1)]); #expect(await along(gone("parts_high", 11)) == [.init(table: "bits", gone: 1)]); #expect(await along(gone("parts_high", 13)) == [] && rows("parts") == "3"); #expect(await along(gone("old", 1)) == [] && rows("old") == "1")
+        // A trigger can do the same. What it only writes down is no loss.
+        #expect(await along(gone("doors", 1)) == [.init(table: "keys", gone: 2)] && rows("doors") == "2" && rows("log") == "0"); p.close()
+    }
+    @Test func onlyCountsWhatThisDeletionTakesAlong() async throws {
+        let name = LivePostgres.shopOfItsOwn(); _ = LivePostgres.psql(name, Self.linked); let p = try await connect(name); func id(_ t: String) -> UInt32 { UInt32(LivePostgres.psql(name, "select '\(t)'::regclass::oid"))! }
+        let shop = Postgres.Edit(sql: "delete from shops where id = 3", check: "select from shops where id = 3 for update", table: id("shops"), isDeletion: true), note = Postgres.Edit(sql: "update notes set desk = null where id = 111 returning id", check: "select desk from notes where id = 111 for no key update", expected: ["11"], table: id("notes"))
+        _ = try await p.run("begin"); _ = try await p.change("delete from tree"); #expect(try await p.edit([note, shop]).last?.along == [], "neither what came before, nor the other change that is saved with it"); #expect(p.transaction == .open)
+        let two = Postgres.Edit(sql: "delete from shops where id = 2", check: "select from shops where id = 2 for update", table: id("shops"), isDeletion: true); #expect(await edit(p, two)?.along == [.init(table: "desks", gone: 1), .init(table: "notes", changed: 1)] && p.transaction == .open)
+        #expect(try await p.read("select count(*) from shops").rows == [["2"]], "everything else in their transaction stays"); _ = try await p.run("rollback"); p.close()
+    }
     @Test func doesNotWaitForeverForARow() async throws {
         let name = LivePostgres.shopOfItsOwn(), p = try await connect(name), other = try await connect(name); _ = try await other.run("begin"); _ = try await other.run("update users set name = 'Mine' where id = 2"); let start = Date()
         let e = await edit(p, rename(2, from: "Chitra Iyer", to: "A"), patience: 0.4); #expect(e?.text.contains("Someone else is changing this row") == true && e?.isLost == false && p.transaction == .none && Date().timeIntervalSince(start) < 3, "\(String(describing: e))")
