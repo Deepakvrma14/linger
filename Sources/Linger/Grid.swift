@@ -111,6 +111,8 @@ extension NSImage {
     override var isFlipped: Bool { true }
 
     func show(_ b: Browser?) { finishEditing(); browser = b; watch?.end(); watch = Watch { [weak self] in self?.look() } }
+    /// The rows on screen follow the page a moment later. Until then, nothing can be done to them, because it would be done to those of the new page.
+    var isCurrent: Bool { page != nil && browser?.page === page }
 
     // MARK: Keeping up
 
@@ -244,7 +246,7 @@ extension NSImage {
         case .plain: text = rows.count == 1 && columns.count == 1 ? rows[0][0] ?? "" : asTable(nil, rows)
         case .names: text = asTable(columns.map(\.name), rows)
         case .json: text = asJSON(columns.map { $0.column ?? Column(number: 0, name: $0.name, type: $0.type, kind: $0.kind) }, rows)
-        case .insert: guard let b = browser, let t = page.table, let f = page.facts else { return }; text = s.rows.map { f.insert(b.record($0, of: t.id), in: t) + ";" }.joined(separator: "\n")
+        case .insert: guard isCurrent, let b = browser, let t = page.table, let f = page.facts else { return }; text = s.rows.map { f.insert(b.record($0, of: t.id), in: t) + ";" }.joined(separator: "\n")
         }
         EngineView.clipboard.clearContents(); EngineView.clipboard.setString(text, forType: .string)
         browser?.copied()
@@ -254,7 +256,7 @@ extension NSImage {
 
     /// Writes a new value into a cell, or chooses one where there are only a few. It waits there until it is saved.
     func edit() {
-        guard let page, let b = browser, let at = page.cursor, page.columns.indices.contains(at.column), page.rows.indices.contains(at.row), !b.going.contains(at.row) else { return }
+        guard isCurrent, let page, let b = browser, let at = page.cursor, page.columns.indices.contains(at.column), page.rows.indices.contains(at.row), !b.going.contains(at.row) else { return }
         guard let cell = b.cell(at) else { b.showsDetails = true; b.sayWhyFixed(at); return }
         finishEditing(); reveal()
         let column = page.columns[at.column], facts = column.column, value = b.changed[at] ?? page.rows[at.row][at.column]
@@ -289,7 +291,7 @@ extension NSImage {
     }
     /// Takes the chosen values away, or the rows when they are chosen as a whole.
     func deleteChosen() {
-        guard let b = browser, let page, let at = page.cursor, let s = chosen else { return }
+        guard isCurrent, let b = browser, let page, let at = page.cursor, let s = chosen else { return }
         if hasWholeRows { if s.rows.contains(where: b.canChange(row:)) { b.deleteRows(s.rows) } else { b.sayWhyFixed(at) }; return }
         let all = cells(s); if !all.isEmpty { empty(all) } else if !s.rows.allSatisfy(b.going.contains) { b.sayWhyFixed(at) }
     }
@@ -309,7 +311,7 @@ extension NSImage {
     // MARK: The menu of a cell
 
     func menu(for at: GridPlace) -> NSMenu? {
-        guard let b = browser, let page, page.columns.indices.contains(at.column), page.rows.indices.contains(at.row) else { return nil }
+        guard isCurrent, let b = browser, let page, page.columns.indices.contains(at.column), page.rows.indices.contains(at.row) else { return nil }
         let column = page.columns[at.column], value = page.rows[at.row][at.column], menu = NSMenu(), many = chosen.map { $0.rows.count * $0.columns.count > 1 } ?? false
         if b.leads(row: at.row, column: at.column), let t = column.link.flatMap({ b.catalog?[$0.table] }) { menu.items += [MenuAction("Go to This Row in \(t.name)") { b.follow(row: at.row, column: at.column) }, .separator()] }
         menu.items += [MenuAction("Copy") { [weak self] in self?.copyChosen() }]
@@ -478,7 +480,7 @@ extension NSImage {
     // MARK: Keys
 
     override func keyDown(with event: NSEvent) {
-        guard let page = grid.page, let b = grid.browser else { return }
+        guard let page = grid.page, let b = grid.browser, grid.isCurrent else { return }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift]), isShift = flags == .shift, toEnd = flags.subtracting(.shift) == .command, height = max(1, Int(visibleRect.height / grid.style.row) - 1)
         // The first key finds the first cell.
         if page.cursor == nil, [36, 48, 49, 51, 76, 115, 117, 116, 119, 121, 123, 124, 125].contains(event.keyCode) { grid.chooseFirst(); if event.keyCode != 49, event.keyCode != 119 { return } }
@@ -508,7 +510,7 @@ extension NSImage {
     }
     @objc func copy(_ sender: Any?) { grid.copyChosen() }
     /// ⌘Z takes back what isn't saved yet, one step at a time.
-    @objc func undo(_ sender: Any?) { grid.browser?.takeBackLast() }
+    @objc func undo(_ sender: Any?) { if grid.isCurrent { grid.browser?.takeBackLast() } }
     override func selectAll(_ sender: Any?) { grid.chooseAll() }
     func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action == #selector(copy(_:)) ? grid.chosen != nil : item.action == #selector(undo(_:)) ? grid.browser?.canTakeBack == true : true }
 

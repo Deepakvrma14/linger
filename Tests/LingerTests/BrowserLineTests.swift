@@ -200,4 +200,21 @@ extension Windows.BrowserTests {
         // Another statement stands there now, so there is nothing to take back in it.
         await go(r, b, "orders"); await r.pause(0.1); #expect(line.string == b.sql && b.sql.contains("orders") && line.undoManager?.canUndo == false && line.undoManager?.canRedo == false)
     }
+
+    // MARK: One moment behind
+
+    /// The rows on screen follow a moment after the page. Whatever someone does in between is about the rows they see, so none of it may be done to those of the new page.
+    @Test func aKeyInBetweenIsNotAboutTheNewPage() async {
+        let (r, b) = await open(); defer { r.end() }; let grid = r.main.browserView.grid; var hits = 0, wrong: [String] = []
+        for i in 0..<30 {
+            let (from, to) = i % 2 == 0 ? ("users", "products") : ("products", "users"); b.takeBack(); await go(r, b, to); change(b, 0, "name", "Mine"); await go(r, b, from); _ = await r.wait { grid.page === b.page }; grid.chooseRow(3); let old = b.page, before = waits(b); #expect(before.count == 1); b.go(to: table(b, to))
+            while b.page === old { await Task.yield() }
+            guard grid.page === old else { continue }
+            hits += 1; r.window.makeFirstResponder(grid.rows)
+            let all: [(String, () -> Void)] = [("⌫", { r.key("\u{7f}", 51) }), ("Esc", { r.key("\u{1b}", 53) }), ("⌘Z", { grid.rows.undo(nil) }), ("Delete", { grid.deleteChosen() }), ("↩", { r.key("\r", 36) }), ("a double click", { grid.edit() }), ("Copy as Insert", { grid.copyChosen(.insert) })]
+            for (what, body) in all { body(); if waits(b) != before { wrong.append("\(what) on the rows of \(from): \(waits(b)) waits"); b.takeBack(); break }; if grid.editor != nil { wrong.append("\(what) on the rows of \(from) opens a cell"); grid.finishEditing(); break } }
+            if grid.menu(for: GridPlace(row: 0, column: 0)) != nil { wrong.append("there is a menu") }
+        }
+        #expect(hits > 0); #expect(wrong.isEmpty, "\(wrong.count) in \(hits) times: \(Set(wrong).sorted())"); _ = await r.wait { grid.page === b.page }; grid.chooseRow(0); r.key("\u{7f}", 51); #expect(b.waiting.contains { $0.kind == .gone }, "and afterwards all of it works")
+    }
 }
