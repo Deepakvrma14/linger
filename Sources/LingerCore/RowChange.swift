@@ -33,8 +33,8 @@ public struct RowChange: Equatable, Sendable {
     public var row: [String: String?]
     public private(set) var kind: Kind
     public private(set) var values: [Value] = []
-    /// Columns that don't have to be as they were when the row goes. Someone has heard that others change them, and wants it gone all the same.
-    private var known: Set<String> = []
+    /// Columns others have changed since the row was to go, as someone has heard, who wants it gone all the same. `ignored`: whatever is in them by then, because that goes on changing.
+    private var heard: Set<String> = [], ignored: Set<String> = []
     /// Two new rows can be the same in everything, and are still two.
     private let mark: UUID?
 
@@ -56,7 +56,9 @@ public struct RowChange: Equatable, Sendable {
     }
     /// It stays as it is, whatever that is.
     public mutating func leave(_ column: String) { values.removeAll { $0.column == column } }
-    mutating func ignore(_ columns: Set<String>) { if kind == .gone { known.formUnion(columns) } }
+    mutating func hear(of columns: Set<String>, whatever: Bool) { guard kind == .gone else { return }; heard.formUnion(columns); if whatever { ignored.formUnion(columns) } }
+    /// It isn't the first time that others have changed these since the row was to go.
+    public func hasHeard(of columns: some Sequence<String>) -> Bool { columns.allSatisfy(heard.contains) }
     /// There is something in it that depends on how dates are written.
     var isDated: Bool { facts.hasDatedKey && kind != .new || (kind == .new ? Array(row.keys) : checked).contains { facts[$0]?.isDated == true } }
     /// It is all as it was.
@@ -130,7 +132,7 @@ public struct RowChange: Equatable, Sendable {
         }
     }
     /// The columns that have to be as they were. Whoever deletes a row has seen all of it.
-    public var checked: [String] { switch kind { case .values: values.map(\.column); case .gone: facts.columns.map(\.name).filter { row.keys.contains($0) && !known.contains($0) }; case .new: [] } }
+    public var checked: [String] { switch kind { case .values: values.map(\.column); case .gone: facts.columns.map(\.name).filter { row.keys.contains($0) && !ignored.contains($0) }; case .new: [] } }
     /// Asks for what is there now.
     public var check: String? { kind == .new ? nil : "select \(checked.map(sqlName).joined(separator: ", ")) from \(table.exact.sql) where \(key)" }
     /// At the end of that, it keeps everyone else from changing the row until this is done.

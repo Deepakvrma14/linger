@@ -91,6 +91,8 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         var about: [RowChange]
         /// What someone else has made of these rows, as far as it has been said.
         var news: [Waiting.News] = []
+        /// Only which columns these are has been said, or that it goes on. So it is about whatever is in them.
+        var isWhatever = false
         /// What goes along with it.
         var along: [Postgres.Along] = []
         /// It is about the way back from something that has been saved.
@@ -834,7 +836,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         guard question == nil || hasBeenRead, Date().timeIntervalSince(restAt) >= Self.readingTime, let wish = question.map({ list.still($0.about) }) ?? chosen(isRun) else { return }
         // What has been written there is what it is already.
         guard !wish.isEmpty else { keepDraft(); note("It is like that already."); problem = nil; problemRange = nil; showLine(aboutChanges: true, isForced: true); return }
-        if let q = question { list.insist(q.news, on: q.about) }
+        if let q = question { list.insist(q.news, on: q.about, whatever: q.isWhatever) }
         keep(list.still(wish), known: question.flatMap { $0.about == wish ? $0.along : nil } ?? [])
     }
     /// What the line says about what waits, and everything when it isn't about that. Nil when it can't be saved like that, and then it says why.
@@ -963,16 +965,17 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                 for x in all { if !some.isEmpty, n + x.now.count > 6 || Self.words(some + [x], of: all.count, place).count > 260 { break }; some.append(x); n += x.now.count }
                 return some
             }
-            var some = fitting(news), text = Self.words(some, of: news.count, at(news.map(\.change))), n = some.reduce(0) { $0 + $1.now.count }
-            // Of rows that go, it is enough to know what others change in them. So there can be any number of those in one question, and they come first.
-            if some.count < news.count, let first = news.first(where: { $0.change.kind == .gone }) {
-                some = news.filter { $0.change.kind == .gone && $0.change.table.id == first.change.table.id }; n = some.reduce(0) { $0 + $1.now.count }
-                text = fitting(some).count == some.count ? Self.words(some, of: some.count, at(some.map(\.change))) : Self.words(going: some, at(some.map(\.change)))
+            var some = fitting(news), text = Self.words(some, of: news.count, at(news.map(\.change))), isWhatever = false
+            // Of many rows that go, it is enough to know what others change in them. The same when they do it again. So there can be any number of those in one question, and they come first.
+            let going = news.filter { $0.change.kind == .gone }, again = going.filter { $0.change.hasHeard(of: $0.now.keys) }
+            if let first = again.first ?? (some.count < news.count ? going.first : nil) {
+                some = (again.isEmpty ? going : again).filter { $0.change.table.id == first.change.table.id }; let place = at(some.map(\.change)); isWhatever = !again.isEmpty || fitting(some).count < some.count
+                text = isWhatever && some.count > 1 ? Self.words(going: some, place, again: !again.isEmpty) : Self.words(some, of: some.count, place, again: !again.isEmpty)
             }
-            c = some[0].change; spot = some[0].change.checked.first { some[0].now.keys.contains($0) }
+            let n = some.reduce(0) { $0 + $1.now.count }; c = some[0].change; spot = some[0].change.checked.first { some[0].now.keys.contains($0) }
             p = Problem(text: text, hint: end, code: Problem.changed)
             guard !isBack else { break }
-            let deletions = some.count { $0.change.kind == .gone }; question = Question(about: all, news: some)
+            let deletions = some.count { $0.change.kind == .gone }; question = Question(about: all, news: some, isWhatever: isWhatever)
             p.hint = end + (deletions == 0 ? (n == 1 ? " Save again to write yours over it, or press Esc to leave it." : " Save again to write yours over them, or press Esc to leave them.")
                 : deletions < some.count ? " Save again to go ahead all the same, or press Esc to leave these rows as they are." : deletions == 1 ? " Save again to delete the row all the same, or press Esc to keep it." : " Save again to delete them all the same, or press Esc to keep them.")
                 + (some.count < news.count ? " The others come after that." : "")
@@ -1030,10 +1033,10 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         return parts.enumerated().map { i, s in (i == 0 ? ", and " : ", ") + s }.joined()
     }
     private static func short(_ s: String?, _ most: Int) -> String { s.map { "“\($0.count > most ? $0.prefix(most - 1) + "…" : $0[...])”" } ?? "null" }
-    /// What someone else has made of some of these rows. `n`: how many there are in all. `place`: " in users", when that isn't obvious.
-    private static func words(_ some: [Waiting.News], of n: Int, _ place: String) -> String {
+    /// What someone else has made of some of these rows. `n`: how many there are in all. `place`: " in users", when that isn't obvious. `again`: it isn't the first time.
+    private static func words(_ some: [Waiting.News], of n: Int, _ place: String, again: Bool = false) -> String {
         func theirs(_ x: Waiting.News) -> [(column: String, now: String?)] { x.change.checked.filter(x.now.keys.contains).map { ($0, x.now[$0] ?? nil) } }
-        guard n > 1 else { return words(theirs(some[0]), place) }
+        guard n > 1 else { return words(theirs(some[0]), place, again) }
         let isMixed = Set(some.map(\.change.table.id)).count > 1
         let rows = some.map { x in
             let all = theirs(x), few = all.count > 3 ? Array(all.prefix(2)) : all, key = x.change.facts.identity.map { "\($0) \((x.change.row[$0] ?? nil).map { $0.count > 12 ? $0.prefix(8) + "…" : $0[...] } ?? "null")" }.joined(separator: ", ")
@@ -1042,15 +1045,15 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         return "Someone has changed \(longCount(n)) \(place.isEmpty ? "of these rows" : "rows\(place)") meanwhile. \(some.count < n ? "The first \(some.count == 1 ? "one" : "\(some.count)"):" : "Now") \(rows.count > 1 && rows.contains { $0.contains(", ") || $0.contains(" and ") } ? rows.joined(separator: "; ") : rows.formatted(.list(type: .and)))."
     }
     /// What others change in many rows that are to go. The values themselves are on screen by then.
-    private static func words(going all: [Waiting.News], _ place: String) -> String {
+    private static func words(going all: [Waiting.News], _ place: String, again: Bool) -> String {
         let names = all[0].change.facts.columns.map(\.name).filter { n in all.contains { $0.now.keys.contains(n) } }, what = names.count > 3 ? "\(names.prefix(2).joined(separator: ", ")) and \(names.count - 2) other values" : names.formatted(.list(type: .and))
-        return "Someone has changed \(what) in \(longCount(all.count)) of \(place.isEmpty ? "these rows" : "the rows\(place)") meanwhile."
+        return "Someone \(again ? "keeps changing" : "has changed") \(what) in \(longCount(all.count)) of \(place.isEmpty ? "these rows" : "the rows\(place)")\(again ? "" : " meanwhile")."
     }
     /// What someone else has made of one row.
-    private static func words(_ theirs: [(column: String, now: String?)], _ place: String) -> String {
-        let names = theirs.map(\.column)
-        if names.count > 3 { return "Someone has changed \(names.prefix(2).joined(separator: ", ")) and \(names.count - 2) other values of \(place.isEmpty ? "this row" : "a row" + place) meanwhile." }
-        return "Someone has changed \(names.formatted(.list(type: .and)))\(place) meanwhile. \(names.count == 1 ? "It is" : "They are") \(theirs.map { short($0.now, theirs.count == 1 ? 60 : 30) }.formatted(.list(type: .and))) now."
+    private static func words(_ theirs: [(column: String, now: String?)], _ place: String, _ again: Bool) -> String {
+        let names = theirs.map(\.column), start = "Someone \(again ? "keeps changing" : "has changed") ", end = again ? "." : " meanwhile."
+        if names.count > 3 { return start + "\(names.prefix(2).joined(separator: ", ")) and \(names.count - 2) other values of \(place.isEmpty ? "this row" : "a row" + place)" + end }
+        return start + "\(names.formatted(.list(type: .and)))\(place)\(end) \(names.count == 1 ? "It is" : "They are") \(theirs.map { short($0.now, theirs.count == 1 ? 60 : 30) }.formatted(.list(type: .and))) now."
     }
 
     /// The keyboard is in the line.

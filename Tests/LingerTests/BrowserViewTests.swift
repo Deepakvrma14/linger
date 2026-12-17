@@ -273,7 +273,8 @@ extension Windows {
             r.window.setContentSize(NSSize(width: 1180, height: 740)); await r.pause(0.1)
         }
         b.sort(by: "id", isDown: false); await settle(); for i in 1...7 { b.change(row: i, column: column("name"), to: "Zoë \(i)") }; b.change(row: 2, column: column("email"), to: "zoe@example.com"); b.deleteRows(9...9); _ = LivePostgres.psql(own, "update users set name = name || ' from the Support Team', email = 'new.' || email")
-        v.saveChanges(); await settle(); let n = b.problem?.question?.news.count ?? 0; #expect(n > 1 && n < 8 && b.problem!.text.count < 300, "only as many as someone can take in, \(n): \(b.problem?.text ?? "")"); await look("conflicts")
+        v.saveChanges(); await settle(); #expect(b.problem?.question?.news.count == 1 && b.problem?.hint?.hasSuffix("The others come after that.") == true, "\(b.problem?.text ?? "")"); await look("what goes is asked about first")
+        v.saveChanges(); await settle(); let n = b.problem?.question?.news.count ?? 0; #expect(n > 1 && n < 7 && b.problem!.text.count < 300, "only as many as someone can take in, \(n): \(b.problem?.text ?? "")"); await look("conflicts")
         b.takeBack(); b.deleteRows(9...10); _ = LivePostgres.psql(own, "update users set name = name || ', Level 2'"); v.saveChanges(); await settle(); await look("deletions")
         b.takeBack(); b.go(to: b.catalog!.find(schema: nil, name: "orders")!); await settle(); b.sort(by: "id", isDown: false); await settle(); b.change(row: 0, column: column("status"), to: "paid"); b.deleteRows(2...4); v.saveChanges(); await settle(); await look("what goes along")
         // With a transaction open, its buttons are there as well.

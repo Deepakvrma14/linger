@@ -224,14 +224,14 @@ public struct Waiting: Equatable, Sendable {
     public struct News: Equatable, Sendable { public let change: RowChange, now: [String: String?]; public init(_ change: RowChange, now: [String: String?]) { self.change = change; self.now = now } }
 
     /// Someone has heard of it, and wants all of it the same. From now on, the changes are about the rows as they are.
-    /// `wish`: what they have said yes to. A program can change something in rows that are to go again and again. Having heard of that once is enough, for all of them in that table.
-    public mutating func insist(_ news: [News], on wish: [RowChange] = []) {
+    /// `wish`: what they have said yes to. What others change in rows that are to go, they know for all of those in that table. `whatever`: the question was about these columns and not about what is in them. A program can change that all the time.
+    public mutating func insist(_ news: [News], on wish: [RowChange] = [], whatever: Bool = false) {
         let now = Dictionary(news.map { ($0.change.id, $0.now) }, uniquingKeysWith: { $1 }); var known: [UInt32: Set<String>] = [:]
         for n in news where n.change.kind == .gone { known[n.change.table.id, default: []].formUnion(n.now.keys) }
         let going = Set(wish.filter { $0.kind == .gone && known[$0.table.id] != nil }.map(\.id))
         follow(going.union(now.keys)) { c in
             let id = c.id; guard var new = now[id].map({ c.on($0) }) ?? c else { return nil }
-            if going.contains(id), let some = known[c.table.id] { new.ignore(some) }
+            if going.contains(id), let some = known[c.table.id] { new.hear(of: some, whatever: whatever) }
             return new
         }
     }

@@ -386,9 +386,9 @@ extension Windows.BrowserTests {
         var luck = Luck(seed); let name = own(Self.logged), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "notes")
         var trace: [String] = [], wrong: [String] = [], n = 0, agreed: [String: Set<String?>] = [:], told = "", row: [Int: [String: Set<String?>]] = [:], lastLog = 0
         func value(_ r: Int, _ c: String) -> String? { b.page.rows[r][place(b, r, c).column] }
-        // Whoever has heard that others change a column in rows that are to go, and wants them gone all the same, knows that about all of them.
+        // A yes is about what the question said. When that was only which columns others change in rows that are to go, or that they keep changing, it is about whatever is in them, in all of these rows.
         var known: Set<String> = []
-        func answer() { if let q = b.problem?.question, !q.isBack { let columns = Set(q.news.filter { $0.change.kind == .gone }.flatMap(\.now.keys)); for c in q.about where c.kind == .gone { for n in columns { known.insert("\((c.row["id"] ?? nil) ?? "") \(n)") } } } }
+        func answer() { if let p = b.problem, let q = p.question, !q.isBack, p.text.contains("keeps changing") || !(p.text.contains("“") || p.text.contains("null")) { let columns = Set(q.news.filter { $0.change.kind == .gone }.flatMap(\.now.keys)); for c in q.about where c.kind == .gone { for n in columns { known.insert("\((c.row["id"] ?? nil) ?? "") \(n)") } } } }
         func hear() { if let p = b.problem { told += " " + p.text }; if let m = b.remark { told += " " + m.text } }
         func look() {
             // What has Linger done since?
@@ -460,6 +460,18 @@ extension Windows.BrowserTests {
     /// Having heard of that once is enough, for all of these rows and for what happens in them from then on.
     @Test func manyRowsOfABusyTableCanBeDeleted() async {
         await busy { name, b, r in _ = sql(name, "update session set last_seen = clock_timestamp() where id between 5 and 25"); b.save(); await settled(r, b); #expect(b.unsaved == 0 && count(name, "session") == "0" && b.remark?.text == "120 rows deleted", "\(count(name, "session")) are left, \(said(b))") }
+    }
+    /// Few rows are asked about with what is in them, and the yes is about that. When they change again, it is about whatever is in them by then, or they could never be deleted.
+    @Test func fewRowsOfABusyTableCanBeDeleted() async {
+        let name = own("create table session (id int primary key, note text, last_seen int); insert into session select i, 'n' || i, 0 from generate_series(1, 5) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "session"); let end = "Nothing has been saved. Save again to delete "
+        func save(_ n: Int, _ rows: String) async { _ = sql(name, "update session set last_seen = \(n) where id in (\(rows))"); b.save(); await settled(r, b) }
+        func mark(_ id: Int) { b.deleteRows(at(b, "\(id)")...at(b, "\(id)")) }
+        mark(1); await save(1, "1"); #expect(b.problem?.text == "Someone has changed last_seen meanwhile. It is “1” now." && b.problem?.hint == end + "the row all the same, or press Esc to keep it.", "\(said(b))")
+        await save(2, "1"); #expect(count(name, "session") == "5" && b.problem?.text == "Someone keeps changing last_seen. It is “2” now." && b.problem?.hint == end + "the row all the same, or press Esc to keep it.", "\(said(b))"); await save(3, "1"); #expect(count(name, "session") == "4" && b.unsaved == 0, "\(said(b))")
+        // The same for a few together. What else waits is asked about after that.
+        for i in 2...4 { mark(i) }; change(b, at(b, "5"), "last_seen", "100"); await save(1, "2, 3"); #expect(b.problem?.text == "Someone has changed 2 of these rows meanwhile. Now id 2 has last_seen “1” and id 3 has last_seen “1”.", "\(said(b))")
+        await save(2, "3, 4, 5"); #expect(count(name, "session") == "4" && b.problem?.text == "Someone keeps changing last_seen in 2 of these rows." && b.problem?.hint == end + "them all the same, or press Esc to keep them. The others come after that.", "\(said(b))")
+        await save(3, "2, 3, 4"); #expect(count(name, "session") == "4" && b.problem?.text == "Someone has changed last_seen meanwhile. It is “2” now." && b.problem?.hint?.contains("write yours over it") == true, "\(said(b))"); b.save(); await settled(r, b); #expect(sql(name, "select string_agg(id || ' ' || last_seen, ',') from session") == "5 100" && b.unsaved == 0, "\(said(b))")
     }
     /// Anything else in those rows is news all the same.
     @Test func anotherValueInARowThatGoesIsStillNews() async {
