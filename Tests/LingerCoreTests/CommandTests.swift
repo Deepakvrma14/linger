@@ -37,3 +37,28 @@ import Testing
         #expect(Command.run("/bin/sh", ["-c", "for i in 3 4 5 6 7 8 9 \(f); do { true <&$i; } 2>/dev/null && echo $i; done; true"]).output == "")
     }
 }
+
+/// A program that goes on, with lines going both ways.
+struct ConversationTests {
+    private final class Heard: @unchecked Sendable {
+        private let lock = NSLock(); private var _lines: [String] = [], _hasEnded = false
+        var lines: [String] { lock.withLock { _lines } }; var hasEnded: Bool { lock.withLock { _hasEnded } }
+        func add(_ line: String) { lock.withLock { _lines.append(line) } }; func end() { lock.withLock { _hasEnded = true } }
+        func wait(_ what: () -> Bool) -> Bool { for _ in 0..<500 { if what() { return true }; usleep(10_000) }; return what() }
+    }
+    private func talk(_ script: String, _ heard: Heard) -> Command.Conversation? { Command.Conversation("/bin/sh", ["-c", script], onLine: { line, _ in heard.add(line) }, onEnd: { heard.end() }) }
+
+    @Test func goesBackAndForth() throws {
+        let h = Heard(), t = try #require(talk("while read -r x; do echo \"got $x\"; echo no >&2; done; echo bye", h))
+        t.say("1"); #expect(h.wait { h.lines == ["got 1"] }); t.say("two words"); #expect(h.wait { h.lines == ["got 1", "got two words"] } && !h.hasEnded)
+        t.end(); #expect(h.wait { h.hasEnded }); t.say("3"); t.end(); #expect(!h.lines.contains("got 3"))
+    }
+    @Test func noticesWhenTheOtherSideEnds() throws {
+        let h = Heard(), t = try #require(talk("read -r x; echo last; printf 'no line end'", h)); t.say("a"); #expect(h.wait { h.hasEnded } && h.lines == ["last"], "\(h.lines)"); for _ in 0..<50 { t.say("into nothing") }; t.end()
+        #expect(Command.Conversation("/no/such/program", [], onLine: { _, _ in }, onEnd: {}) == nil)
+    }
+    @Test func endsOneThatDoesntListen() throws { let h = Heard(), t = try #require(talk("trap '' TERM; exec sleep 60", h)); usleep(100_000); t.end(); #expect(h.wait { h.hasEnded }) }
+    @Test func isOverWhenNobodyHoldsIt() throws { let h = Heard(); do { _ = try #require(talk("while read -r x; do :; done", h)) }; #expect(h.wait { h.hasEnded }) }
+    @Test func alsoNoticesOneThatEndsAtOnce() throws { for _ in 0..<40 { let h = Heard(), one = Command.Conversation("/usr/bin/true", [], onLine: { _, _ in }, onEnd: { h.end() }), t = try #require(one); #expect(h.wait { h.hasEnded }); t.say("x") } }
+    @Test func aFloodDoesNoHarm() throws { let h = Heard(), t = try #require(talk("head -c 3000000 /dev/zero | tr '\\0' x; echo; echo after; read -r x", h)); #expect(h.wait { h.lines.last == "after" } && h.lines.allSatisfy { $0.utf8.count <= 70_000 }, "\(h.lines.map(\.count))"); t.end() }
+}

@@ -46,20 +46,28 @@ private struct Copied: View {
 private struct Calm: View {
     let model: Model, record: TerminalRecord
     @Environment(\.theme) private var theme
-    var body: some View {
-        HStack(spacing: 10) {
+    var body: some View { GeometryReader { line($0.size.width).frame(maxHeight: .infinity) } }
+
+    private func line(_ width: Double) -> some View {
+        // Why it is slow right now matters more than where it is. In a small window, there is only room for one of them.
+        let slow = model.slow.flatMap { $0.place == record.place ? $0.why : nil }, isTight = slow != nil && width < 620
+        return HStack(spacing: 10) {
             HStack(spacing: 7) {
                 Mark(record)
                 Text(model.name(record)).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.text.color).lineLimit(1).truncationMode(.middle)
                     .onTapGesture(count: 2) { model.startRenaming(record.id) }
             }
             .layoutPriority(2)
-            if let folder = record.folder { Text(shortPath(folder, home: record.place == .mac ? model.home : record.remoteHome ?? "")).lineLimit(1).truncationMode(.head).layoutPriority(1) }
+            if isTight {} else if let folder = record.folder { Text(shortPath(folder, home: record.place == .mac ? model.home : record.remoteHome ?? "")).lineLimit(1).truncationMode(.head).layoutPriority(1) }
             else if record.place != .mac, !record.wasConnected { Text("connecting…") }
-            if let branch = record.branch { HStack(spacing: 4) { Image(systemName: "arrow.triangle.branch").font(.system(size: 10)); Text(branch).lineLimit(1).truncationMode(.middle) } }
-            if record.place != .mac, record.place.isCareful || record.place.title != model.name(record) { Text(record.place.title).fontWeight(record.place.isCareful ? .semibold : nil).foregroundStyle(record.place.isCareful ? theme.error.color : theme.muted.color).lineLimit(1).layoutPriority(1.5) }
+            if !isTight, let branch = record.branch { HStack(spacing: 4) { Image(systemName: "arrow.triangle.branch").font(.system(size: 10)); Text(branch).lineLimit(1).truncationMode(.middle) } }
+            if record.place != .mac, record.place.isCareful || !isTight && record.place.title != model.name(record) { Text(record.place.title).fontWeight(record.place.isCareful ? .semibold : nil).foregroundStyle(record.place.isCareful ? theme.error.color : theme.muted.color).lineLimit(1).layoutPriority(1.5) }
             if !record.linedUp.isEmpty { Button { model.compose(for: record.id) } label: { HStack(spacing: 4) { Image(systemName: "clock").font(.system(size: 10)); Text(record.linedUp.count == 1 ? "1 message lined up" : "\(record.linedUp.count) messages lined up") } }.buttonStyle(.plain).help("See or change them (⌘L)") }
             Spacer(minLength: 8)
+            if let slow {
+                ViewThatFits(in: .horizontal) { hint(slow.words); hint(slow.short); hint("") }
+                    .foregroundStyle(theme.text.color).help(slow.words + ". " + slow.more(on: record.place.title)).layoutPriority(1.5)
+            }
             HStack(spacing: 0) {
                 Button { model.newBeside() } label: { Image(systemName: "rectangle.split.2x1") }.buttonStyle(QuietButton(isOn: model.panes.count > 1)).help("New terminal beside this one (⌘D)")
             }
@@ -67,6 +75,7 @@ private struct Calm: View {
         .font(.system(size: 12)).foregroundStyle(theme.muted.color)
         .padding(.leading, 14).padding(.trailing, 8)
     }
+    private func hint(_ words: String) -> some View { HStack(spacing: 5) { Image(systemName: "hourglass").font(.system(size: 10.5)); if !words.isEmpty { Text(words).lineLimit(1) } }.fixedSize().contentShape(Rectangle()) }
 }
 
 /// Which database this is. One that needs care is red, and says whether it can be changed.

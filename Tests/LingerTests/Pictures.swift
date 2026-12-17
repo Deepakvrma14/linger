@@ -36,6 +36,13 @@ import Testing
         d.choosesDatabase = true; await r.pause(0.8); take(r, "\(wish)-e-choosing"); d.choosesDatabase = false
         let p = d.browse("prod"); _ = await r.wait { d.shown?.name == "prod/app_db_0" && d.shown?.phase == .open && d.shown?.isBusy == false }; _ = p; r.model.settings.hidesSidebar = true; await r.pause(0.8); take(r, "\(wish)-f-without-sidebar")
     }
+    /// The line at the top while a machine is slow.
+    @Test func slow() async {
+        let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
+        let r = Rig { $0.theme = wish }; defer { r.end() }; r.helperOnTheMachine(); let far = r.model.open(.machine("far")); _ = await r.ready(far); r.model.rename(far, to: "nightly checks"); r.model.change(far) { $0.folder = "/home/me/services/shop-gateway"; $0.branch = "fix/login-path" }
+        r.model.slow = Slow(place: .machine("far"), why: .busy(.disk, by: "Claude’s grep")); await r.pause(0.5); take(r, "\(wish)-p-slow"); r.window.setContentSize(NSSize(width: 760, height: 420)); await r.pause(0.5); take(r, "\(wish)-q-slow-narrow")
+        r.model.slow = Slow(place: .machine("far"), why: .far(820)); r.window.setContentSize(NSSize(width: 560, height: 420)); await r.pause(0.5); take(r, "\(wish)-r-slow-least")
+    }
     @Test func nothingYet() async {
         let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
         let r = Rig { $0.theme = wish }; defer { r.end() }; r.model.tab = .databases; r.model.databases.add(); await r.pause(0.5); take(r, "\(wish)-b-first")

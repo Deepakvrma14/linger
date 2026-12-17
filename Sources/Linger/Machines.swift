@@ -42,10 +42,10 @@ import Network
     private func command(_ t: TerminalRecord) -> SSHCommand? { if case .machine(let name) = t.place { SSHCommand(machine: name, options: t.sshArguments) } else { nil } }
     func keepsWork(_ name: String) -> Bool? { model.settings.machines[name]?.keepsWork }
 
-    /// A connection carries ten terminals at most. The ninth and later ones use a second one.
+    /// A connection carries ten things at once. Seven terminals leave room for what goes on beside them, and the next ones use a second connection.
     private func slot(_ t: TerminalRecord) -> Int {
         let same = model.workspace.terminals.filter { $0.place == t.place && $0.sshArguments == t.sshArguments }
-        return (same.firstIndex { $0.id == t.id } ?? 0) >= 8 ? 1 : 0
+        return (same.firstIndex { $0.id == t.id } ?? 0) >= 7 ? 1 : 0
     }
 
     private func arguments(_ t: TerminalRecord, remote: String, terminal: Bool, log: String? = nil) -> [String] {
@@ -77,6 +77,9 @@ import Network
             DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: Command.run(ssh, a, environment: environment, input: input, seconds: seconds)) }
         }
     }
+
+    /// For something that goes on beside the terminals. It only ever uses a connection that is there, and never makes one.
+    func listenArguments(_ t: TerminalRecord, _ script: String) -> [String] { ["-o", "ControlMaster=no", "-o", "ProxyCommand=false"] + arguments(t, remote: script, terminal: false) }
 
     /// After waking up or on a new network: whoever waits tries at once, and connections that only look alive are cut.
     func look() {

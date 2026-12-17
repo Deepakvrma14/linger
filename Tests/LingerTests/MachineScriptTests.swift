@@ -180,3 +180,48 @@ import Testing
         #expect((try? FileManager.default.contentsOfDirectory(atPath: home.url.path + "/.linger/sessions/logs"))?.filter { $0 != "zmx.log" } == [], "and what was noted about them")
     }
 }
+
+/// What stays on a machine while someone looks, with a folder in place of `/proc`.
+struct PulseScriptTests {
+    private final class Heard: @unchecked Sendable {
+        private let lock = NSLock(); private var _lines: [String] = [], _hasEnded = false
+        var lines: [String] { lock.withLock { _lines } }; var hasEnded: Bool { lock.withLock { _hasEnded } }
+        func add(_ line: String) { lock.withLock { _lines.append(line) } }; func end() { lock.withLock { _hasEnded = true } }
+        func next(_ n: Int, _ seconds: Double = 6) -> String? { let end = Date().addingTimeInterval(seconds); while Date() < end { if lines.count >= n { return lines[n - 1] }; usleep(5000) }; return nil }
+    }
+    /// One program there: its number, name, parent, ticks of the processor, pages of memory, and bytes from the disk.
+    private static func program(_ id: Int, _ name: String, parent: Int, ticks: Int = 0, pages: Int = 1, bytes: Int = 0) -> [String: String] {
+        ["proc/\(id)/comm": name + "\n", "proc/\(id)/io": "rchar: 999999999\nwchar: 1\nsyscr: 1\nsyscw: 1\nread_bytes: \(bytes)\nwrite_bytes: 0\ncancelled_write_bytes: 0\n",
+         "proc/\(id)/stat": "\(id) (\(name)) S \(parent) 1 1 0 -1 4194560 100 0 0 0 \(ticks) 0 0 0 20 0 1 0 100 1000000 \(pages) 18446744073709551615 1 1 0 0 0 0 0 4096 0 0 0 0 17 0 0 0\n"]
+    }
+    private static func pressure(_ disk: String, _ processor: String, _ memory: String) -> [String: String] {
+        ["io": disk, "cpu": processor, "memory": memory].reduce(into: [:]) { $0["proc/pressure/" + $1.key] = "some avg10=\($1.value) avg60=1.00 avg300=1.00 total=7\nfull avg10=99.00 avg60=99.00 avg300=99.00 total=9\n" }
+    }
+    private func write(_ files: [String: String], _ home: TestHome) { for (name, text) in files { try! Data(text.utf8).write(to: home.url.appendingPathComponent(name), options: .atomic) } }
+    private func talk(_ home: TestHome, _ h: Heard, _ shell: String = "/bin/sh", proc: String? = nil) -> Command.Conversation {
+        Command.Conversation(shell, ["-c", MachineScript.pulse(proc: proc ?? home.url.path + "/proc")], environment: home.environment, onLine: { line, _ in h.add(line) }, onEnd: { h.end() })!
+    }
+
+    @Test(arguments: ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/ksh"]) func answers(_ shell: String) {
+        let home = TestHome(Self.pressure("45.26", "1.77", "0.36")), h = Heard(), t = talk(home, h, shell); defer { home.remove() }
+        t.say("1"); #expect(h.next(1) == "1 45.26 1.77 0.36"); write(Self.pressure("0.00", "0.50", "0.00"), home); t.say("2"); #expect(h.next(2) == "2 0.00 0.50 0.00"); t.end(); let end = Date().addingTimeInterval(3); while !h.hasEnded, Date() < end { usleep(5000) }; #expect(h.hasEnded)
+    }
+    @Test func aMachineThatCantTellStillAnswers() { let home = TestHome(), h = Heard(), t = talk(home, h, proc: "/nowhere"); defer { t.end(); home.remove() }; t.say("7"); #expect(h.next(1) == "7"); t.say("who disk"); #expect(h.next(2) == "who /"); t.say("8"); #expect(h.next(3) == "8") }
+
+    @Test(arguments: ["disk", "processor", "memory"]) func findsOutWhoItIs(_ what: String) {
+        // The busiest since the start isn't the busiest now.
+        let first = Self.program(1, "systemd", parent: 0, ticks: 90_000, bytes: 9_000_000_000).merging(Self.program(20, "sshd", parent: 1)) { $1 }.merging(Self.program(31, "claude", parent: 20)) { $1 }.merging(Self.program(32, "bash", parent: 31)) { $1 }
+            .merging(Self.program(40, "Web (x) 1 2", parent: 32, ticks: 5, pages: 900, bytes: 7)) { $1 }
+        let home = TestHome(first), h = Heard(), t = talk(home, h); defer { t.end(); home.remove() }
+        t.say("who " + what); usleep(400_000); write(Self.program(1, "systemd", parent: 0, ticks: 90_011, bytes: 9_001_500_000).merging(Self.program(40, "Web (x) 1 2", parent: 32, ticks: 95, pages: 900, bytes: 130_000_000)) { $1 }, home)
+        #expect(h.next(1) == "who claude/Web (x) 1 2"); t.say("1"); #expect(h.next(2) == "1", "and goes on")
+    }
+    @Test func namesNobodyWhenNobodyStandsOut() {
+        let home = TestHome(Self.program(20, "sshd", parent: 1, ticks: 10, bytes: 10)), h = Heard(), t = talk(home, h); defer { t.end(); home.remove() }
+        t.say("who disk"); usleep(300_000); write(Self.program(20, "sshd", parent: 1, ticks: 12, bytes: 4000), home); #expect(h.next(1) == "who /"); t.say("who processor"); #expect(h.next(2) == "who /")
+    }
+    @Test func startsNothingForAnAnswer() {
+        let home = TestHome(Self.pressure("1.00", "2.00", "3.00")), h = Heard(), t = talk(home, h); defer { t.end(); home.remove() }
+        let start = Date(); for i in 1...300 { t.say("\(i)") }; #expect(h.next(300) == "300 1.00 2.00 3.00"); #expect(Date().timeIntervalSince(start) < 1.5, "\(Date().timeIntervalSince(start)) s for 300 answers")
+    }
+}
