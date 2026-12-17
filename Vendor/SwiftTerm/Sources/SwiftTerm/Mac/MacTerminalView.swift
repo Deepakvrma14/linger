@@ -1714,7 +1714,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
 
     /// The system clipboard that the Copy and Paste commands use. Tests
     /// replace it.
-    var selectionPasteboard: NSPasteboard = .general
+    public var selectionPasteboard: NSPasteboard = .general
 
     /// The primary selection that ``pastePrimarySelection()`` reads. Tests
     /// replace it.

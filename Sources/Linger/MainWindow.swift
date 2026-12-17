@@ -96,7 +96,7 @@ final class LingerWindow: NSWindow {
         guard let c = view.controller else { return false }
         if !c.takesKeys { return !event.modifierFlags.contains(.command) }
         c.wasUsed = true
-        return model.suggestionKey(event, in: c) || c.editingKey(event)
+        return c.waits(event) || model.suggestionKey(event, in: c) || c.editingKey(event)
     }
 
     func windowDidResize(_ notification: Notification) { placeLights() }

@@ -1,22 +1,31 @@
 import AppKit
+import ImageIO
 import LingerCore
 import SwiftTerm
 
 /// What someone drops on a terminal or pastes into it.
 enum Incoming: Equatable {
+    /// A picture is always PNG or JPEG, which everything can read.
     case files([URL]), picture(Data), words(String)
 
-    static let types: [NSPasteboard.PasteboardType] = [.fileURL, .png, .tiff, .string]
+    static let types: [NSPasteboard.PasteboardType] = [.fileURL] + pictures + [.string]
+    /// The Mac offers every picture as TIFF as well, but that makes a photo ten times as big.
+    private static let heic = NSPasteboard.PasteboardType("public.heic"), pictures: [NSPasteboard.PasteboardType] = [.png, .init("public.jpeg"), heic, .tiff]
 
     /// Files come with their names as text, and pictures from a web page with their address. The thing itself is what's meant then, but text that comes with a picture of itself is text.
     init?(_ board: NSPasteboard) {
         if let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !files.isEmpty { self = .files(files); return }
-        let words = board.string(forType: .string) ?? "", hasPicture = board.availableType(from: [.png, .tiff]) != nil
-        if !words.isEmpty, !hasPicture || OwnAddress.isLink(words) == false { self = .words(words); return }
-        guard hasPicture else { return nil }
-        if let png = board.data(forType: .png) { self = .picture(png); return }
-        guard let tiff = board.data(forType: .tiff), let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return nil }
-        self = .picture(png)
+        let words = board.string(forType: .string) ?? "", kind = board.availableType(from: Self.pictures)
+        if !words.isEmpty, kind == nil || OwnAddress.isLink(words) == false { self = .words(words); return }
+        guard let kind, let data = board.data(forType: kind), let picture = kind == .tiff ? Self.turned(data, into: "public.png") : kind == Self.heic ? Self.turned(data, into: "public.jpeg") : data else { return nil }
+        self = .picture(picture)
+    }
+
+    private static func turned(_ picture: Data, into type: String) -> Data? {
+        let new = NSMutableData()
+        guard let from = CGImageSourceCreateWithData(picture as CFData, nil), let to = CGImageDestinationCreateWithData(new, type as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImageFromSource(to, from, 0, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        return CGImageDestinationFinalize(to) ? new as Data : nil
     }
 
     func sentence(_ place: Place) -> String {
@@ -45,12 +54,17 @@ extension TerminalController {
             }
             return
         }
+        let meanwhile = meanwhile ?? Meanwhile(); self.meanwhile = meanwhile
+        // Not for long, or a slow connection would feel like a broken keyboard.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.letGo(meanwhile) }
         let files: [(name: String, read: @Sendable () throws -> Data)] = switch incoming {
         case .files(let all): all.map { url in (url.lastPathComponent, { @Sendable in try Self.contents(url) }) }
-        case .picture(let data): [(Self.pictureName, { @Sendable in data })]
+        case .picture(let data): [(Self.name(for: data), { @Sendable in data })]
         case .words: []
         }
         Task {
+            // What is pasted goes out one turn later than what is typed.
+            defer { DispatchQueue.main.async { self.letGo(meanwhile) } }
             var paths: [String] = []
             for file in files {
                 model.notices[id] = Notice("Copying \(plain(file.name, limit: 60)) to \(name)…")
@@ -71,21 +85,37 @@ extension TerminalController {
 
     struct Problem: Error { let text: String }
 
+    /// What is typed while something is on its way to a machine. It comes after it, the way it was meant.
+    @MainActor final class Meanwhile { var keys: [NSEvent] = [] }
+
+    /// True when the key has to wait.
+    func waits(_ event: NSEvent) -> Bool {
+        guard let meanwhile, !event.modifierFlags.contains(.command) else { return false }
+        meanwhile.keys.append(event); return true
+    }
+
+    private func letGo(_ m: Meanwhile) {
+        guard meanwhile === m else { return }
+        meanwhile = nil
+        // One of these can be the next thing to bring along. Then the rest waits again.
+        for key in m.keys where !waits(key) && takesKeys && !model.suggestionKey(key, in: self) && !editingKey(key) { view.keyDown(with: key) }
+    }
+
     private nonisolated static func contents(_ url: URL) throws -> Data {
         let v = try url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
-        if v.isDirectory == true { throw Problem(text: "It's a folder. Compress it first, then drop the .zip.") }
+        if v.isDirectory == true { throw Problem(text: "It's a folder. Compress it first, then take the .zip.") }
         if (v.fileSize ?? 0) > 200_000_000 { throw Problem(text: "It's bigger than 200 MB. Use scp for that one.") }
         return try Data(contentsOf: url)
     }
 
-    private static var pictureName: String {
+    private static func name(for picture: Data) -> String {
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd-HH.mm.ss"
-        return "picture-\(f.string(from: Date())).png"
+        return "picture-\(f.string(from: Date())).\(picture.starts(with: [0xFF, 0xD8]) ? "jpg" : "png")"
     }
 
     /// A picture that isn't a file yet.
     private func keep(_ data: Data) -> URL? {
-        let folder = model.folders.pictures, file = folder.appendingPathComponent(Self.pictureName)
+        let folder = model.folders.pictures, file = folder.appendingPathComponent(Self.name(for: data))
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) ? file : nil
     }
@@ -101,6 +131,15 @@ extension TerminalController {
             take(.picture(data)); return true
         default: return false
         }
+    }
+
+    /// Claude takes a picture from the clipboard when ⌃V is pressed. On a machine that means the machine's clipboard, where nothing ever is, so what was copied here is brought along instead.
+    /// Everywhere else the key belongs to the program: vim marks a block with it, and Claude on this Mac finds the picture itself.
+    func pasteForClaude(_ event: NSEvent) -> Bool {
+        guard let record = model.record(id), record.isChat, case .machine = record.place else { return false }
+        if event.isARepeat { return true }
+        if EngineView.clipboard.availableType(from: Incoming.types) != nil { view.paste(self) } else { model.show(Notice("There is nothing to paste. Copy a picture, a file or text on this Mac first."), in: id, seconds: 6) }
+        return true
     }
 
     // MARK: Links
