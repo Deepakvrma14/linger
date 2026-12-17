@@ -1,0 +1,11 @@
+#!/bin/sh
+# Opens Linger for the person at the screen. $2 is the folder it was installed in.
+person=$(/usr/bin/stat -f %Su /dev/console)
+if [ -n "$person" ] && [ "$person" != root ]; then
+  if [ "$(/usr/bin/id -u)" -eq 0 ]; then
+    /bin/launchctl asuser "$(/usr/bin/id -u "$person")" /usr/bin/sudo -u "$person" /usr/bin/open "$2/Linger.app"
+  else
+    /usr/bin/open "$2/Linger.app"
+  fi
+fi
+exit 0

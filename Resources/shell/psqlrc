@@ -1,0 +1,16 @@
+-- Linger starts psql with this file. Your own ~/.psqlrc is read as well, further down.
+-- Is this connection really read-only? Some connection pools leave that wish out without a word.
+SELECT current_setting('default_transaction_read_only') AS linger_readonly \gset
+\setenv LINGER_READONLY :linger_readonly
+\! printf '\033]6973;%s;readonly;%s\007' "$LINGER_TOKEN" "$LINGER_READONLY"
+\unset linger_readonly
+\if :{?LINGER_RC}
+\i :LINGER_RC
+\unset LINGER_RC
+\endif
+-- Linger recognises the prompt, so it has to be this one.
+\if :{?LINGER_PROMPT}
+\set PROMPT1 :LINGER_PROMPT
+\set PROMPT2 :LINGER_PROMPT
+\unset LINGER_PROMPT
+\endif

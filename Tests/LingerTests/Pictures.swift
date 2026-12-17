@@ -1,0 +1,43 @@
+import AppKit
+import LingerCore
+import Testing
+@testable import Linger
+
+/// Pictures of the database view, for looking at. Only with LINGER_PICTURES=<folder>.
+@MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["LINGER_PICTURES"] != nil && LivePostgres.isInstalled)) struct Pictures {
+    func take(_ r: Rig, _ name: String, _ view: NSView? = nil) {
+        let v = view ?? r.window.contentView!; v.layoutSubtreeIfNeeded()
+        let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(v.bounds.width * 2), pixelsHigh: Int(v.bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        image.size = v.bounds.size; v.cacheDisplay(in: v.bounds, to: image)
+        try! image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ProcessInfo.processInfo.environment["LINGER_PICTURES"]! + "/\(name).png"))
+    }
+    @Test func all() async {
+        let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
+        let r = Rig { $0.theme = wish }; defer { r.end() }
+        r.home.write("config/databases.conf", ["dev", "staging", "preprod", "prod"].map { "[\($0)]\nhost = \(LivePostgres.folder)\nuser = me\ndatabase = shop\n" }.joined(separator: "\n"))
+        r.model.databases.refresh(); let b = r.model.databases.browse("dev"); _ = await r.wait { b.phase == .open && !b.isBusy }; await r.pause(0.5); take(r, "\(wish)-1-overview")
+        b.go(to: b.catalog!.find(schema: nil, name: "users")!); _ = await r.wait { !b.isBusy }; await r.pause(0.8); b.page.cursor = GridPlace(row: 3, column: 3); await r.pause(0.3); take(r, "\(wish)-2-table")
+        b.add(.test("status", .is, "active")); _ = await r.wait { !b.isBusy }; b.showsDetails = true; b.page.cursor = GridPlace(row: 1, column: 2); await r.pause(1.2); take(r, "\(wish)-3-details")
+        b.showsDetails = false; b.page.showsStructure = true; await r.pause(0.4); take(r, "\(wish)-4-structure")
+        b.go(to: b.catalog!.find(schema: nil, name: "orders")!); _ = await r.wait { !b.isBusy }; b.sql = "select o.id, u.emial\nfrom orders o join users u on u.id = o.user_id\nwhere o.status = 'open'"; b.run(); _ = await r.wait { !b.isBusy }; await r.pause(0.4); take(r, "\(wish)-5-problem")
+        b.takeBack(); b.go(to: b.catalog!.find(schema: nil, name: "users")!); _ = await r.wait { !b.isBusy }; b.change(row: 3, column: 2, to: "Zoë O'Hara"); await r.pause(0.4); take(r, "\(wish)-6-change"); b.takeBack()
+        let p = r.model.databases.browse("prod"); _ = await r.wait { p.phase == .open && !p.isBusy && !p.page.rows.isEmpty }; await r.pause(0.8); take(r, "\(wish)-7-prod")
+        b.sql = "select * from users where st"; r.model.databases.browse("dev"); r.window.makeFirstResponder(r.main.browserView.field.text); r.main.browserView.field.text.setSelectedRange(NSRange(location: (b.sql as NSString).length, length: 0)); await r.press("a"); await r.pause(0.4); take(r, "\(wish)-8-typing"); b.takeBack()
+        r.model.machineNames = ["warehouse-dev", "reports-dev"]; r.model.databases.add(); r.model.databases.form?.name = "reports"; _ = r.model.databases.fill(from: "PGPASSWORD=secret psql \"host=10.0.0.5 dbname=shop user=app sslmode=require\""); r.model.databases.form?.via = "warehouse-dev"; await r.pause(0.4); take(r, "\(wish)-9-form"); r.model.databases.cancel()
+        r.window.setContentSize(NSSize(width: 700, height: 480)); r.model.databases.browse("dev"); b.showsDetails = true; _ = await r.wait { !b.isBusy }; await r.pause(0.8); take(r, "\(wish)-a-narrow")
+    }
+    @Test func server() async {
+        let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
+        for n in ["app_db_0", "audit_log", "auth_service"] + (101...116).map({ "client_\($0)" }) { LivePostgres.run("createdb", ["-h", LivePostgres.folder, "-U", "me", "-T", "pattern", n], LivePostgres.folder) }
+        let r = Rig { $0.theme = wish }; defer { r.end() }; let d = r.model.databases
+        r.home.write("config/databases.conf", ["dev", "staging", "preprod", "prod"].map { "[\($0)]\nhost = \(LivePostgres.folder)\nuser = me\n" }.joined(separator: "\n")); d.refresh()
+        let s = d.browse("dev"); _ = await r.wait { s.phase == .open && !s.sizes.isEmpty }; await r.pause(0.6); take(r, "\(wish)-c-server")
+        let b = d.browse("dev/app_db_0"); _ = await r.wait { b.phase == .open && !b.isBusy }; b.go(to: b.catalog!.find(schema: nil, name: "users")!); _ = await r.wait { !b.isBusy }; await r.pause(0.8); take(r, "\(wish)-d-database")
+        d.choosesDatabase = true; await r.pause(0.8); take(r, "\(wish)-e-choosing"); d.choosesDatabase = false
+        let p = d.browse("prod"); _ = await r.wait { d.shown?.name == "prod/app_db_0" && d.shown?.phase == .open && d.shown?.isBusy == false }; _ = p; r.model.settings.hidesSidebar = true; await r.pause(0.8); take(r, "\(wish)-f-without-sidebar")
+    }
+    @Test func nothingYet() async {
+        let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
+        let r = Rig { $0.theme = wish }; defer { r.end() }; r.model.tab = .databases; r.model.databases.add(); await r.pause(0.5); take(r, "\(wish)-b-first")
+    }
+}

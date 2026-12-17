@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>Linger</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundleIdentifier</key><string>local.linger</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>Linger</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>local.linger.terminal</string>
+			<key>UTTypeDescription</key>
+			<string>Terminal in Linger’s list</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+		</dict>
+	</array>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSSupportsAutomaticTermination</key><false/>
+	<key>NSSupportsSuddenTermination</key><false/>
+	<key>NSAppleEventsUsageDescription</key><string>A program running in Linger wants to control another app.</string>
+	<key>NSDesktopFolderUsageDescription</key><string>A program running in Linger wants to use files on your desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>A program running in Linger wants to use your documents.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>A program running in Linger wants to use your downloads.</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>A program running in Linger wants to use files on a removable volume.</string>
+	<key>NSNetworkVolumesUsageDescription</key><string>A program running in Linger wants to use files on a network volume.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>A program running in Linger wants to reach a device on your network.</string>
+	<key>NSCameraUsageDescription</key><string>A program running in Linger wants to use the camera.</string>
+	<key>NSMicrophoneUsageDescription</key><string>A program running in Linger wants to use the microphone.</string>
+	<key>NSContactsUsageDescription</key><string>A program running in Linger wants to use your contacts.</string>
+	<key>NSCalendarsUsageDescription</key><string>A program running in Linger wants to use your calendars.</string>
+	<key>NSPhotoLibraryUsageDescription</key><string>A program running in Linger wants to use your photos.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key><string>A program running in Linger wants to use Bluetooth.</string>
+	<key>NSSystemAdministrationUsageDescription</key><string>A program running in Linger wants to change this Mac's settings.</string>
+</dict>
+</plist>

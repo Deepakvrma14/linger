@@ -1,0 +1,14 @@
+# Changes made for Linger
+
+SwiftTerm 1.99.6, commit 2ac12e98beadedc67cd56e622285a38f369075b8, MIT licence (see `LICENSE`), from https://github.com/migueldeicaza/SwiftTerm.
+
+Left out: iOS, documentation, tests, examples, the web and portable builds. `Generated/` holds what the original build plug-in writes.
+
+Edited:
+- `LingerAdditions.swift` is new: `promptInput()`, the command being typed; `lastTyped()`, the one before it; `lineBeforeCursor`, the same for programs without marks such as psql; `liveRows()`, what a program shows right now; `lastOutput(of:)`, what a command printed; `allText()`, everything that can be scrolled to; `isAtBottom` and `cellBaseline`, for text drawn over the grid.
+- `EscapeSequenceParser.swift`: code 6973 (Linger's shell hooks) is known, so it isn't logged.
+- `Mac/MacLocalTerminalView.swift`: programs can't read the clipboard (OSC 52 queries are refused). `clipboardCopy` can be overridden, so that the app decides where copied text goes.
+- `Mac/MacTerminalView.swift`: `becomeFirstResponder` and `resignFirstResponder` can be overridden, so the app knows which terminal has the keyboard.
+- `Mac/MacTerminalView.swift` and `TerminalViewSearch.swift`: the find bar searches from the newest line, or the end of what is in view, upwards, and doesn't search for last time's words before someone asks for it. `findPasteboard` can be set.
+- `Terminal.swift`: after a resize, a prompt that marks itself with OSC 133 is painted again from the row where it started, also when the shell is wrong about that row (`expectRepaintedPrompt`, `returnToRepaintedPrompt`). What a job has printed behind the prompt stays.
+- `Pty.swift`: programs start without any of the app's open files.

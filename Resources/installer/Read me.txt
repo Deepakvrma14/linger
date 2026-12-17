@@ -1,0 +1,32 @@
+Linger VERSION
+
+A terminal where nothing you start gets lost, and the chat that needs you is always at the top.
+
+
+Putting it on another Mac
+
+1. Copy this folder to the other Mac: USB stick, AirDrop or a cloud drive all work.
+2. Double-click Linger-VERSION.pkg and follow the steps. It asks for that Mac's password.
+3. If macOS says it can't check the file, click Done. Then open System Settings,
+   go to Privacy & Security, scroll down, and click Open Anyway next to Linger.
+   macOS says this about any app that isn't registered with Apple. It happens once.
+
+It runs on macOS 14 (Sonoma) or later, on Apple silicon and Intel Macs.
+Your machines come from that Mac's own ~/.ssh/config, so set that up there first.
+
+
+Bringing your databases along
+
+Copy the file ~/.config/linger/databases.conf to the same place on the other Mac.
+It can hold passwords, so don't send it around.
+
+
+Removing it
+
+1. In Linger, close the terminals you no longer need. Whatever is still open keeps running until the Mac restarts.
+2. If you let Linger keep work running on a machine, open Settings (⌘,) and click Remove Helper… next to that machine.
+3. Quit Linger and drag it from Applications to the Trash.
+4. To delete what it remembers too, in Finder choose Go > Go to Folder, and delete these:
+   ~/.linger
+   ~/Library/Application Support/Linger
+   ~/.config/linger

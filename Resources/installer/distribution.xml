@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Linger</title>
+  <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+  <domains enable_localSystem="true"/>
+  <volume-check><allowed-os-versions><os-version min="14.0"/></allowed-os-versions></volume-check>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <choices-outline><line choice="app"/></choices-outline>
+  <choice id="app" title="Linger"><pkg-ref id="local.linger"/></choice>
+  <pkg-ref id="local.linger" version="VERSION" onConclusion="none">Linger.pkg</pkg-ref>
+</installer-gui-script>
