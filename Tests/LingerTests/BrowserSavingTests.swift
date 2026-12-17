@@ -371,7 +371,7 @@ extension Windows.BrowserTests {
 
     // MARK: Two people at the same rows, at random
 
-    private struct Luck: RandomNumberGenerator { var state: UInt64; init(_ seed: Int) { state = UInt64(seed) &* 0x9E3779B97F4A7C15 &+ 0x1234567 }; mutating func next() -> UInt64 { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state } }
+    struct Luck: RandomNumberGenerator { var state: UInt64; init(_ seed: Int) { state = UInt64(seed) &* 0x9E3779B97F4A7C15 &+ 0x1234567 }; mutating func next() -> UInt64 { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state } }
     private static let logged = """
     create table notes (id int primary key, a text, b text, c text); insert into notes select i, 'a' || i, 'b' || i, 'c' || i from generate_series(1, 6) i;
     create table kid (id int primary key, note int references notes on delete cascade, w text); insert into kid select i, 1 + i % 6, 'w' || i from generate_series(1, 9) i;

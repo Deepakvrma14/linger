@@ -162,6 +162,9 @@ public struct SQLStatement: Sendable {
     /// What is in the tables is the same afterwards. Whoever sets something for a transaction has to do that before anything is read in it.
     public var leavesDataAlone: Bool { purpose == .begins || ["savepoint", "release"].contains(value(0)) || setsTransaction }
 
+    /// There is a text in it that can be a date or a time, and what that means depends on what is set for the connection.
+    public var canHaveDates: Bool { words.contains { w in w.kind == .text && unquoted(w.value).map { $0.range(of: "[0-9][-/.: ][0-9]", options: .regularExpression) != nil && UUID(uuidString: $0) == nil } ?? true } }
+
     /// Everything before it is kept for good with this one.
     public var isCommit: Bool { ["commit", "end"].contains(value(0)) || value(0) == "prepare" && value(1) == "transaction" }
 

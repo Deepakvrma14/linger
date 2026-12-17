@@ -24,6 +24,10 @@ private let iso = Spelling(dates: "ISO, MDY", intervals: "postgres", zone: "UTC"
         w.remove([task(2)]); #expect(!w.takes(iso)); w.takeBackAll(); w.add(RowChange(tasks, facts, row: ["name": "n"], kind: .new)!); #expect(w.takes(iso)); w.add(RowChange(tasks, facts, row: ["due": "05/06/2026"], kind: .new)!); #expect(!w.takes(iso)); w.takeBackAll()
         w.set([(Waiting.Row(table: shifts, facts: days, row: ["day": "01/02/2026", "who": nil]), "who")], to: "x"); #expect(!w.takes(iso), "its key is a day")
     }
+    @Test func tellsWhetherADateCanBeInAStatement() {
+        func has(_ s: String) -> Bool { SQLText(s).statements[0].canHaveDates }
+        #expect(["update t set a = upper('x') where day = '01/02/2026'", "delete from t where at < '2026-12-17 09:00'", "delete from t where day = '1.2.26'", "update t set a = '09:00'", "update t set a = $$2026-01-02$$", "delete from t where day = date '2026-01-02'"].allSatisfy(has)); #expect(!["update t set a = null where id < 3", "update t set a = upper('x') where id = 20260102", "update t set a = 'x 1' where id = '7'", "delete from t where id = '0b1e5c3e-1f2a-4c3d-8e9f-001122334455'", "update t set a = 1 where b = 1.5 - 2 -- 01/02/2026"].contains(where: has))
+    }
     /// An open cell belongs to a row that has been saved meanwhile. When that was written in another way, it stays as it is.
     @Test func whatIsWrittenDifferentlyIsntTakenOver() {
         let mine = Waiting.Row(table: tasks, facts: facts, row: ["id": "1", "name": "a", "due": "01/02/2026"], spelling: german); var c = RowChange(tasks, facts, row: mine.row)!; c.set("due", to: "05/06/2026")

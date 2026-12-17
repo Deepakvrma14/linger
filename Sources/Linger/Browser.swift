@@ -52,7 +52,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     /// Tables of which each row here has only one row in it, so it is clear which one to change.
     fileprivate(set) var single: Set<UInt32> = []
     /// How dates are written in it.
-    @ObservationIgnored fileprivate var spelling: Spelling?
+    @ObservationIgnored fileprivate(set) var spelling: Spelling?
     var showsStructure = false
     var cursor: GridPlace? { didSet { if cursor != nil { lost = nil }; if cursor != oldValue { onCursor() } } }
     /// The other corner when several cells are chosen.
@@ -930,9 +930,8 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     /// What has been saved is on screen at once, and whatever comes next about these rows is about what they are now. They are read again after that, unless someone has gone on to something else, and a result that isn't simply a table may not be.
     private func follow(_ all: [RowChange], _ stored: [[String: String?]], as spelling: Spelling?) {
         if let w = writing { writing = Cell(line: w.line.after(all, stored, as: spelling), name: w.name) }
-        guard spelling == page.spelling else { return }
         let now = Dictionary(zip(all, stored).map { ($0.id, $1) }, uniquingKeysWith: { $1 }); var new: [(at: GridPlace, value: String?)] = [], gone: Set<Int> = []
-        each(all, as: spelling) { r, c, columns in if c.kind == .gone { gone.insert(r) } else { for k in columns { if let v = now[c.id]?[k.name] { new.append((GridPlace(row: r, column: k.at), v)) } } } }
+        each(all, as: spelling) { r, c, columns in if c.kind == .gone { gone.insert(r) } else { for k in columns where spelling == page.spelling || c.facts[k.name]?.isDated != true { if let v = now[c.id]?[k.name] { new.append((GridPlace(row: r, column: k.at), v)) } } } }
         guard !new.isEmpty || !gone.isEmpty else { return }
         replaceRows(of: page) {
             for n in new { page.rows[n.at.row][n.at.column] = n.value }
@@ -1131,7 +1130,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                 do throws(Problem) {
                     if job.isStopped { throw .stopped }
                     // It stands there like what waits, and the server would take it for other days.
-                    if isPart, s.purpose == .changes { let now = try await connection().spelling; if !list.takes(now) { throw Problem(text: "Dates are written differently by now, so this could be about other rows.", hint: "Press Esc to go back to what waits, and save that first.") } }
+                    if isPart, s.purpose == .changes, s.canHaveDates { let now = try await connection().spelling; if !list.takes(now) { throw Problem(text: "Dates are written differently by now, so this could be about other rows.", hint: "Press Esc to go back to what waits, and save that first.") } }
                     let (a, isChange) = try await send(s, text, job)
                     said += a.notes; if isChange { done.append((s, a.command, instead.indices.contains(i) ? instead[i] : nil)); if !s.leavesDataAlone { changes += 1 } }
                     guard !a.columns.isEmpty else { continue }
