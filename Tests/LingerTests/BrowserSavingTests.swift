@@ -386,6 +386,9 @@ extension Windows.BrowserTests {
         var luck = Luck(seed); let name = own(Self.logged), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "notes")
         var trace: [String] = [], wrong: [String] = [], n = 0, agreed: [String: Set<String?>] = [:], told = "", row: [Int: [String: Set<String?>]] = [:], lastLog = 0
         func value(_ r: Int, _ c: String) -> String? { b.page.rows[r][place(b, r, c).column] }
+        // Whoever has heard that others change a column in rows that are to go, and wants them gone all the same, knows that about all of them.
+        var known: Set<String> = []
+        func answer() { if let q = b.problem?.question, !q.isBack { let columns = Set(q.news.filter { $0.change.kind == .gone }.flatMap(\.now.keys)); for c in q.about where c.kind == .gone { for n in columns { known.insert("\((c.row["id"] ?? nil) ?? "") \(n)") } } } }
         func hear() { if let p = b.problem { told += " " + p.text }; if let m = b.remark { told += " " + m.text } }
         func look() {
             // What has Linger done since?
@@ -393,7 +396,7 @@ extension Windows.BrowserTests {
             for e in (try? JSONSerialization.jsonObject(with: Data(new.utf8)) as? [[String: Any]]) ?? [] {
                 lastLog = max(lastLog, e["n"] as! Int); let id = e["id"] as! Int, old = e["old"] as? [String: Any] ?? [:], now = e["new"] as? [String: Any] ?? [:], what = e["what"] as! String
                 if e["op"] as! String == "UPDATE", what == "notes" { for c in ["a", "b", "c"] { let o = old[c] as? String, w = now[c] as? String; if o != w, o?.hasPrefix("M") != true, !(agreed["\(id) \(c)"] ?? []).contains(o), !(o.map { told.contains("“\($0)”") } ?? told.contains("null")) { wrong.append("\(id).\(c) was \(o ?? "null") and nobody had seen that. It is \(w ?? "null") now. Seen: \(agreed["\(id) \(c)"] ?? [])") } } }
-                if e["op"] as! String == "DELETE", what == "notes" { for c in ["a", "b", "c"] { let o = old[c] as? String; if !(row[id]?[c] ?? []).contains(o), !(o.map { told.contains("“\($0)”") } ?? told.contains("null")) { wrong.append("\(id) is deleted, and its \(c) was \(o ?? "null"), which nobody had seen: \(row[id]?[c] ?? [])") } } }
+                if e["op"] as! String == "DELETE", what == "notes" { for c in ["a", "b", "c"] { let o = old[c] as? String; if !known.contains("\(id) \(c)"), !(row[id]?[c] ?? []).contains(o), !(o.map { told.contains("“\($0)”") } ?? told.contains("null")) { wrong.append("\(id) is deleted, and its \(c) was \(o ?? "null"), which nobody had seen: \(row[id]?[c] ?? [])") } } }
                 if e["op"] as! String == "DELETE", what == "kid", !told.contains("kid"), row[-id] == nil { wrong.append("kid \(id) is deleted, and nobody had heard of that") }
             }
         }
@@ -404,11 +407,11 @@ extension Windows.BrowserTests {
                 let i = Int.random(in: 0..<b.page.rows.count, using: &luck), c = ["a", "b", "c"].randomElement(using: &luck)!, id = value(i, "id")!; n += 1; what = "I change \(id).\(c) from \(value(i, c) ?? "null") to M\(n)"
                 if !b.going.contains(i) { agreed["\(id) \(c)", default: []].insert(value(i, c)) }; change(b, i, c, "M\(n)")
             case 26..<34 where isNotes:
-                let i = Int.random(in: 0..<b.page.rows.count, using: &luck), id = value(i, "id")!; what = "I delete \(id)"; for c in ["a", "b", "c"] { row[Int(id)!, default: [:]][c, default: []].insert(value(i, c)) }; b.deleteRows(i...i)
+                let i = Int.random(in: 0..<b.page.rows.count, using: &luck), id = value(i, "id")!; what = "I delete \(id)"; for c in ["a", "b", "c"] { if !b.going.contains(i) { known.remove("\(id) \(c)") }; row[Int(id)!, default: [:]][c, default: []].insert(value(i, c)) }; b.deleteRows(i...i)
             case 34..<37 where isNotes: let i = Int.random(in: 0..<b.page.rows.count, using: &luck); what = "I keep \(value(i, "id")!)"; b.keepRows(b.lines(i...i))
             case 37..<44: what = "Esc"; b.takeBackLast()
             case 44..<45: what = "Take All Back"; b.takeBack()
-            case 45..<63: what = "⌘S"; b.save(); if isCalm { #expect(await r.wait(20) { !b.isBusy }) }
+            case 45..<63: what = "⌘S"; answer(); b.save(); if isCalm { #expect(await r.wait(20) { !b.isBusy }) }
             case 63..<66: what = "Reload"; b.reload(); if isCalm { await settled(r, b) }
             case 66..<70: what = "Another page"; let t = isNotes ? "kid" : "notes"; b.go(to: b.catalog!.find(schema: nil, name: t)!); await settled(r, b)
             case 70..<73: if b.remark?.button == "Put Back" { what = "Put Back"; for (k, _) in agreed { agreed[k]!.formUnion((0...n).map { "M\($0)" }) }; b.act(); if isCalm { #expect(await r.wait(20) { !b.isBusy }) } }
@@ -421,7 +424,7 @@ extension Windows.BrowserTests {
             await r.pause(Double.random(in: 0...0.05, using: &luck)); hear(); trace.append("\(step). \(what)  [\(b.unsaved) unsaved, \(said(b))]"); look()
         }
         #expect(await r.wait(20) { !b.isBusy }); hear(); look(); let kept = b.waiting.count
-        if wrong.isEmpty, isCalm { var m = 0; while b.unsaved > 0, m < 40 { b.save(); #expect(await r.wait(20) { !b.isBusy }); hear(); look(); trace.append("end. ⌘S [\(b.unsaved) unsaved, \(said(b))]"); m += 1 }; if b.unsaved > 0 { wrong.append("after \(m) times ⌘S, \(b.unsaved) of \(kept) changes still can't be saved") } }
+        if wrong.isEmpty, isCalm { var m = 0; while b.unsaved > 0, m < 40 { answer(); b.save(); #expect(await r.wait(20) { !b.isBusy }); hear(); look(); trace.append("end. ⌘S [\(b.unsaved) unsaved, \(said(b))]"); m += 1 }; if b.unsaved > 0 { wrong.append("after \(m) times ⌘S, \(b.unsaved) of \(kept) changes still can't be saved") } }
         if b.unsaved == 0, wrong.isEmpty, isCalm { if b.page.table?.name != "notes" { await go(r, b, "notes") }; b.reload(); await settled(r, b); let here = b.page.rows.map { $0.map { $0 ?? "" }.joined(separator: "|") }.sorted().joined(separator: " "), there = sql(name, "select string_agg(id || '|' || a || '|' || b || '|' || c, ' ' order by id) from notes"); if here != there { wrong.append("on screen \(here), there \(there)") } }
         return wrong.isEmpty ? [] : wrong + trace
     }
@@ -446,6 +449,34 @@ extension Windows.BrowserTests {
         _ = sql(name, "update notes set word = 'x' where id = 1"); b.save(); await settled(r, b); #expect(b.problem?.code == Postgres.Problem.changed)
         await go(r, b, "users"); let id = rowID(b); change(b, 0, "name", "Mine"); #expect(b.problem == nil); _ = sql(name, "update notes set word = 'y', text = 'very important' where id = 1"); b.save(); await settled(r, b)
         #expect(sql(name, "select text from notes where id = 1") == "very important", "the row is \(sql(name, "select count(*) from notes where id = 1") == "0" ? "gone" : "there"), \(person(name, id)), \(said(b))")
+    }
+    /// In each of these rows, a program says every few seconds that it is still there. `others`: what else someone does in between.
+    private func busy(_ others: (String, Browser, Rig) async -> Void) async {
+        let name = own("create table session (id int primary key, note text, last_seen timestamptz); insert into session select i, 'n' || i, now() from generate_series(1, 120) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "session"); #expect(b.page.rows.count == 120); b.deleteRows(0...119)
+        _ = sql(name, "update session set last_seen = clock_timestamp() where id < 9"); b.save(); await settled(r, b)
+        #expect(count(name, "session") == "120" && b.problem?.text == "Someone has changed last_seen in 8 of these rows meanwhile." && b.problem?.hint == "Nothing has been saved. Save again to delete them all the same, or press Esc to keep them.", "\(said(b))"); await others(name, b, r)
+    }
+    /// Having heard of that once is enough, for all of these rows and for what happens in them from then on.
+    @Test func manyRowsOfABusyTableCanBeDeleted() async {
+        await busy { name, b, r in _ = sql(name, "update session set last_seen = clock_timestamp() where id between 5 and 25"); b.save(); await settled(r, b); #expect(b.unsaved == 0 && count(name, "session") == "0" && b.remark?.text == "120 rows deleted", "\(count(name, "session")) are left, \(said(b))") }
+    }
+    /// Anything else in those rows is news all the same.
+    @Test func anotherValueInARowThatGoesIsStillNews() async {
+        await busy { name, b, r in
+            _ = sql(name, "update session set note = 'important', last_seen = clock_timestamp() where id = 50"); b.save(); await settled(r, b); #expect(count(name, "session") == "120" && b.problem?.text == "Someone has changed note meanwhile. It is “important” now.", "\(count(name, "session")) are left, \(said(b))")
+            b.takeBackLast(); #expect(b.unsaved == 119); b.save(); await settled(r, b); #expect(sql(name, "select string_agg(id || note, ',') from session") == "50important" && b.unsaved == 0, "\(said(b))")
+        }
+    }
+    @Test func aNoKeepsTheRowsOthersAreIn() async {
+        await busy { name, b, r in b.takeBackLast(); #expect(b.unsaved == 112 && b.problem == nil); b.save(); await settled(r, b); #expect(sql(name, "select string_agg(id::text, ',' order by id) from session") == "1,2,3,4,5,6,7,8" && b.unsaved == 0, "\(said(b))") }
+    }
+    /// When there is too much for one question, it is first about what goes. The rest is asked after that.
+    @Test func whatGoesIsAskedAboutFirst() async {
+        let name = own("create table notes (id int primary key, word text); insert into notes select i, 'a' || i from generate_series(1, 20) i"), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "notes")
+        for i in 1...8 { change(b, at(b, "\(i)"), "word", "mine") }; for i in 11...18 { b.deleteRows(at(b, "\(i)")...at(b, "\(i)")) }; _ = sql(name, "update notes set word = 'theirs'"); b.save(); await settled(r, b)
+        #expect(b.problem?.text == "Someone has changed word in 8 of these rows meanwhile." && b.problem?.hint == "Nothing has been saved. Save again to delete them all the same, or press Esc to keep them. The others come after that.", "\(said(b))")
+        b.save(); await settled(r, b); #expect(count(name, "notes") == "20" && b.problem?.text.hasPrefix("Someone has changed 8 of these rows meanwhile. The first ") == true, "\(said(b))"); b.save(); await settled(r, b); b.save(); await settled(r, b)
+        #expect(count(name, "notes") == "12" && sql(name, "select count(*) from notes where word = 'mine'") == "8" && b.unsaved == 0, "\(said(b))")
     }
     /// Emptying a table isn't counted as deleting.
     @Test func aTriggerThatEmptiesATableIsSaid() async {

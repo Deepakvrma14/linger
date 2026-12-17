@@ -25,6 +25,8 @@ public struct RowChange: Equatable, Sendable {
     public var row: [String: String?]
     public private(set) var kind: Kind
     public private(set) var values: [Value] = []
+    /// Columns that don't have to be as they were when the row goes. Someone has heard that others change them, and wants it gone all the same.
+    private var known: Set<String> = []
     /// Two new rows can be the same in everything, and are still two.
     private let mark: UUID?
 
@@ -46,6 +48,7 @@ public struct RowChange: Equatable, Sendable {
     }
     /// It stays as it is, whatever that is.
     public mutating func leave(_ column: String) { values.removeAll { $0.column == column } }
+    mutating func ignore(_ columns: Set<String>) { if kind == .gone { known.formUnion(columns) } }
     /// It is all as it was.
     public var isEmpty: Bool { kind == .values && values.isEmpty }
     /// How many things are different.
@@ -117,7 +120,7 @@ public struct RowChange: Equatable, Sendable {
         }
     }
     /// The columns that have to be as they were. Whoever deletes a row has seen all of it.
-    public var checked: [String] { switch kind { case .values: values.map(\.column); case .gone: facts.columns.map(\.name).filter(row.keys.contains); case .new: [] } }
+    public var checked: [String] { switch kind { case .values: values.map(\.column); case .gone: facts.columns.map(\.name).filter { row.keys.contains($0) && !known.contains($0) }; case .new: [] } }
     /// Asks for what is there now.
     public var check: String? { kind == .new ? nil : "select \(checked.map(sqlName).joined(separator: ", ")) from \(table.exact.sql) where \(key)" }
     /// At the end of that, it keeps everyone else from changing the row until this is done.

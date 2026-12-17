@@ -171,6 +171,17 @@ private extension Waiting {
         w.takeBackLast(); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast(), "the steps are the same ones"); w.set(1, "name", "A"); w.insist(news(w.all[0], ["name": "A"])); #expect(w.isEmpty && !w.takeBackLast(), "they have had the same idea")
         w.remove([line(1)]); w.insist(news(w.all[0], ["plan": "gold"])); #expect(w.words == "1.gone" && w.base(1, "plan") == "gold" && w.all[0].expected == ["1", "Old", "gold", nil], "what happens to it after that is news again")
     }
+    /// A program can change something in such rows all the time. Whoever has heard of that and wants the rows gone all the same doesn't have to hear it again for each of them.
+    @Test func aYesToDeletingIsAboutAllOfThemAndStays() {
+        var w = Waiting(); w.remove([line(1), line(2)]); w.set(4, "plan", "B"); w.remove([line(5, of: orders)]); let wish = w.all; w.remove([line(3)]); let all = ["id", "name", "plan", "note"], some = ["id", "name", "note"]
+        w.insist(news(w.all[0], ["plan": "gold"]), on: wish); #expect(w.words == "1.gone 2.gone 4.plan=B 5.gone 3.gone" && w.all.map(\.checked) == [some, some, ["plan"], all, all], "\(w.all.map(\.checked))")
+        #expect(w.all[0].check == "select id, name, note from public.users where id = 1" && w.all[0].expected == ["1", "Old", nil]); #expect(w.still(wish).map(\.checked) == [some, some, ["plan"], all])
+        w.keep([line(2)]); w.remove([line(2)]); #expect(w.all.last?.checked == all, "that is a new decision"); w.takeBackLast(); w.takeBackLast(); #expect(w.words.contains("2.gone"))
+    }
+    @Test func thousandsOfYesesAreQuick() {
+        let n = 20_000, start = Date(); var w = Waiting(); w.remove((1...n).map { line($0) }); w.insist(w.all.map { .init($0, now: ["plan": "gold"]) }, on: w.all); #expect(w.all.allSatisfy { $0.checked.count == 3 }); #expect(Date().timeIntervalSince(start) < 5)
+        w.yield(w.all.map { .init($0, now: ["name": "B"]) }); #expect(w.isEmpty); w.set((1...n).map { (line($0), "name") }, to: "A"); w.yield(w.all.map { .init($0, now: ["name": "B"]) }); #expect(w.isEmpty && Date().timeIntervalSince(start) < 9)
+    }
     @Test func aRowThatIsSparedHasItsChangesAgain() {
         var w = Waiting(); w.set(1, "name", "A"); w.remove([line(1)]); w.set(2, "name", "B"); w.yield(news(w.all.first { $0.kind == .gone }!, ["plan": "gold"])); #expect(w.words == "1.name=A 2.name=B", "\(w.words)"); w.takeBackLast(); #expect(w.words == "1.name=A", "\(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast(), "it isn't going to be deleted once more")
         w.remove([line(1)]); w.remove([line(2), line(4)]); w.set(3, "name", "C"); w.spare(w.all.filter { $0.kind == .gone }); #expect(w.words == "3.name=C", "\(w.words)"); w.takeBackLast(); #expect(w.isEmpty && !w.takeBackLast())
@@ -281,7 +292,7 @@ private extension Waiting {
             for c in all {
                 guard let now = there[place(c)] else { w.drop([c]); note("gone"); return }
                 let theirs = c.checked.filter { (now[$0] ?? nil) != (c.row[$0] ?? nil) }
-                if !theirs.isEmpty { note("they \(theirs)"); let said = Dictionary(uniqueKeysWithValues: theirs.map { ($0, now[$0] ?? nil) }); if c.kind == .values || w.all.contains(where: { $0.id == c.id }) { for t in theirs { if base[place(c, t)] != nil { base[place(c, t)] = .some(said[t]!) } } }; if Bool.random(using: &dice) { w.insist([.init(c, now: said)]); note("all the same") } else { w.yield([.init(c, now: said)]); note("leave theirs"); #expect(!w.all.contains { o in o.id == c.id && (o.kind == .gone || c.kind == .values && theirs.contains { o[$0] != nil }) }, "seed \(seed) after \(done)") }; return }
+                if !theirs.isEmpty { note("they \(theirs)"); let said = Dictionary(uniqueKeysWithValues: theirs.map { ($0, now[$0] ?? nil) }); if c.kind == .values || w.all.contains(where: { $0.id == c.id }) { for t in theirs { if base[place(c, t)] != nil { base[place(c, t)] = .some(said[t]!) } } }; if Bool.random(using: &dice) { w.insist([.init(c, now: said)], on: Bool.random(using: &dice) ? all : []); note("all the same") } else { w.yield([.init(c, now: said)]); note("leave theirs"); #expect(!w.all.contains { o in o.id == c.id && (o.kind == .gone || c.kind == .values && theirs.contains { o[$0] != nil }) }, "seed \(seed) after \(done)") }; return }
             }
             var stored: [[String: String?]] = []
             for c in all {

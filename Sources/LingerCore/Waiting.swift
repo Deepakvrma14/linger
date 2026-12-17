@@ -213,10 +213,21 @@ public struct Waiting: Equatable, Sendable {
     public struct News: Equatable, Sendable { public let change: RowChange, now: [String: String?]; public init(_ change: RowChange, now: [String: String?]) { self.change = change; self.now = now } }
 
     /// Someone has heard of it, and wants all of it the same. From now on, the changes are about the rows as they are.
-    public mutating func insist(_ news: [News]) { for n in news { follow(n.change.id) { $0.on(n.now) } } }
+    /// `wish`: what they have said yes to. A program can change something in rows that are to go again and again. Having heard of that once is enough, for all of them in that table.
+    public mutating func insist(_ news: [News], on wish: [RowChange] = []) {
+        let now = Dictionary(news.map { ($0.change.id, $0.now) }, uniquingKeysWith: { $1 }); var known: [UInt32: Set<String>] = [:]
+        for n in news where n.change.kind == .gone { known[n.change.table.id, default: []].formUnion(n.now.keys) }
+        let going = Set(wish.filter { $0.kind == .gone && known[$0.table.id] != nil }.map(\.id))
+        follow(going.union(now.keys)) { c in
+            let id = c.id; guard var new = now[id].map({ c.on($0) }) ?? c else { return nil }
+            if going.contains(id), let some = known[c.table.id] { new.ignore(some) }
+            return new
+        }
+    }
     /// Someone has heard of it, and leaves it like that. A row that was going to be deleted stays. That is an answer and no step of its own, so going back doesn't bring it up again.
     public mutating func yield(_ news: [News]) {
-        spare(news.map(\.change)); for n in news where n.change.kind == .values { follow(n.change.id) { $0.leaving(n.now) } }
+        spare(news.map(\.change)); let now = Dictionary(news.filter { $0.change.kind == .values }.map { ($0.change.id, $0.now) }, uniquingKeysWith: { $1 })
+        follow(Set(now.keys)) { c in now[c.id].map { c.leaving($0) } ?? c }
     }
     /// These rows aren't deleted after all, and what had been changed in them waits again.
     public mutating func spare(_ rows: [RowChange]) {
@@ -227,9 +238,10 @@ public struct Waiting: Equatable, Sendable {
         steps.removeAll(where: \.parts.isEmpty); made = made.compactMap { c in c.kind == .gone && ids.contains(c.id) ? before[c.id] ?? nil : c }
     }
     /// The same in what waits and in every step that led there.
-    private mutating func follow(_ id: RowChange.ID, _ body: (RowChange) -> RowChange?) {
-        for s in steps.indices { steps[s].parts = steps[s].parts.compactMap { p in p.id == id ? Part(p.old.flatMap(body), p.new.flatMap(body), at: p.at) : p } }
-        steps.removeAll(where: \.parts.isEmpty); made = made.compactMap { $0.id == id ? body($0) : $0 }
+    private mutating func follow(_ ids: Set<RowChange.ID>, _ body: (RowChange) -> RowChange?) {
+        guard !ids.isEmpty else { return }
+        for s in steps.indices { steps[s].parts = steps[s].parts.compactMap { p in ids.contains(p.id) ? Part(p.old.flatMap(body), p.new.flatMap(body), at: p.at) : p } }
+        steps.removeAll(where: \.parts.isEmpty); made = made.compactMap { ids.contains($0.id) ? body($0) : $0 }
     }
     /// There is nothing left to do about these.
     public mutating func drop(_ rows: [RowChange]) {
@@ -273,6 +285,6 @@ public struct Waiting: Equatable, Sendable {
     }
     /// These have been done in another way, so they don't wait any more.
     public mutating func forget(_ parts: [RowChange]) {
-        for p in parts { if p.kind == .values { follow(p.id) { $0.kind == .values ? $0.only { p[$0] == nil } : $0 } } else { drop([p]) } }
+        for p in parts { if p.kind == .values { follow([p.id]) { $0.kind == .values ? $0.only { p[$0] == nil } : $0 } } else { drop([p]) } }
     }
 }

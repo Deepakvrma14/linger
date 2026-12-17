@@ -822,7 +822,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         guard question == nil || hasBeenRead, Date().timeIntervalSince(restAt) >= Self.readingTime, let wish = question.map({ list.still($0.about) }) ?? chosen(isRun) else { return }
         // What has been written there is what it is already.
         guard !wish.isEmpty else { keepDraft(); note("It is like that already."); problem = nil; problemRange = nil; showLine(aboutChanges: true, isForced: true); return }
-        if let q = question { list.insist(q.news) }
+        if let q = question { list.insist(q.news, on: q.about) }
         keep(list.still(wish), known: question.flatMap { $0.about == wish ? $0.along : nil } ?? [])
     }
     /// What the line says about what waits, and everything when it isn't about that. Nil when it can't be saved like that, and then it says why.
@@ -880,7 +880,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                     }
                     break
                 } catch {
-                    tries += 1; var isDone: Set<Int> = [], heard: [(change: RowChange, row: [String: String?])] = [], news: [Waiting.News] = [], gone: [RowChange] = []
+                    tries += 1; var isDone: Set<Int> = [], heard: [(change: RowChange, row: [String: String?])] = [], news: [Waiting.News] = [], alike: [Waiting.News] = [], gone: [RowChange] = []
                     for x in error.clashes {
                         let c = now[x.index]
                         // Someone else has had the same idea, or it did work the last time.
@@ -889,8 +889,9 @@ struct BrowserMemory: Codable, Equatable, Sendable {
                         for (n, (now, before)) in zip(c.checked, zip(found, c.expected)) where !same(now, before) { if let v = c[n], same(v, now) { mine.updateValue(now, forKey: n) } else { theirs.updateValue(now, forKey: n) } }
                         if !theirs.isEmpty { news.append(.init(c, now: theirs)) }
                         guard !mine.isEmpty else { continue }
-                        heard.append((c, mine)); if let rest = c.on(mine) { all[x.index] = rest; if !isBack { list.insist([.init(c, now: mine)]) } } else { isDone.insert(x.index) }
+                        heard.append((c, mine)); if let rest = c.on(mine) { all[x.index] = rest; alike.append(.init(c, now: mine)) } else { isDone.insert(x.index) }
                     }
+                    if !isBack { list.insist(alike) }
                     if !isDone.isEmpty {
                         let done = isDone.sorted().map { now[$0] }
                         saved(done, done.map { c in Dictionary(c.values.map { ($0.column, $0.value) }, uniquingKeysWith: { $1 }) }); all = all.indices.filter { !isDone.contains($0) }.map { all[$0] }
@@ -943,10 +944,19 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             if !isBack { list.drop(gone) }
         case _ where !news.isEmpty:
             // Only so much that someone can take it in. The others are asked about after that.
-            let place = at(news.map(\.change)); var some: [Waiting.News] = [], n = 0
-            for x in news { if !some.isEmpty, n + x.now.count > 6 || Self.words(some + [x], of: news.count, place).count > 260 { break }; some.append(x); n += x.now.count }
+            func fitting(_ all: [Waiting.News]) -> [Waiting.News] {
+                let place = at(all.map(\.change)); var some: [Waiting.News] = [], n = 0
+                for x in all { if !some.isEmpty, n + x.now.count > 6 || Self.words(some + [x], of: all.count, place).count > 260 { break }; some.append(x); n += x.now.count }
+                return some
+            }
+            var some = fitting(news), text = Self.words(some, of: news.count, at(news.map(\.change))), n = some.reduce(0) { $0 + $1.now.count }
+            // Of rows that go, it is enough to know what others change in them. So there can be any number of those in one question, and they come first.
+            if some.count < news.count, let first = news.first(where: { $0.change.kind == .gone }) {
+                some = news.filter { $0.change.kind == .gone && $0.change.table.id == first.change.table.id }; n = some.reduce(0) { $0 + $1.now.count }
+                text = fitting(some).count == some.count ? Self.words(some, of: some.count, at(some.map(\.change))) : Self.words(going: some, at(some.map(\.change)))
+            }
             c = some[0].change; spot = some[0].change.checked.first { some[0].now.keys.contains($0) }
-            p = Problem(text: Self.words(some, of: news.count, place), hint: end, code: Problem.changed)
+            p = Problem(text: text, hint: end, code: Problem.changed)
             guard !isBack else { break }
             let deletions = some.count { $0.change.kind == .gone }; question = Question(about: all, news: some)
             p.hint = end + (deletions == 0 ? (n == 1 ? " Save again to write yours over it, or press Esc to leave it." : " Save again to write yours over them, or press Esc to leave them.")
@@ -1016,6 +1026,11 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             return key + (isMixed ? " in \(x.change.table.label)" : "") + " has " + (few.map { "\($0.column) \(short($0.now, 30))" } + (few.count < all.count ? ["\(all.count - few.count) other values"] : [])).formatted(.list(type: .and))
         }
         return "Someone has changed \(longCount(n)) \(place.isEmpty ? "of these rows" : "rows\(place)") meanwhile. \(some.count < n ? "The first \(some.count == 1 ? "one" : "\(some.count)"):" : "Now") \(rows.count > 1 && rows.contains { $0.contains(", ") || $0.contains(" and ") } ? rows.joined(separator: "; ") : rows.formatted(.list(type: .and)))."
+    }
+    /// What others change in many rows that are to go. The values themselves are on screen by then.
+    private static func words(going all: [Waiting.News], _ place: String) -> String {
+        let names = all[0].change.facts.columns.map(\.name).filter { n in all.contains { $0.now.keys.contains(n) } }, what = names.count > 3 ? "\(names.prefix(2).joined(separator: ", ")) and \(names.count - 2) other values" : names.formatted(.list(type: .and))
+        return "Someone has changed \(what) in \(longCount(all.count)) of \(place.isEmpty ? "these rows" : "the rows\(place)") meanwhile."
     }
     /// What someone else has made of one row.
     private static func words(_ theirs: [(column: String, now: String?)], _ place: String) -> String {
