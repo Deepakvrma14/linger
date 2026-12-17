@@ -75,7 +75,12 @@ final class Postgres: @unchecked Sendable {
         var isLost = false
         /// Someone stopped it.
         var wasStopped = false
+        /// What stands there by now, when that is the problem.
+        var found: [String?]? = nil
         var isTooSlow: Bool { code == "57014" && !wasStopped }
+        /// Codes of our own, about changes that have to hit one certain row.
+        static let gone = "row gone", changed = "row changed", several = "several rows"
+        static let isBroken = Problem(text: "Something in the open transaction failed. Roll it back first.", code: "25P02")
     }
     enum Transaction: Sendable { case none, open, failed }
 
@@ -137,10 +142,11 @@ final class Postgres: @unchecked Sendable {
 
     /// Ends it at once, whatever is going on.
     func close() {
-        let link = state.withLockUnchecked { s -> OpaquePointer? in s.isClosing = true; return s.link }
-        if let link, state.withLockUnchecked({ $0.running != 0 }) { let s = library.socket(link); if s >= 0 { shutdown(s, SHUT_RDWR) } }
+        state.withLockUnchecked { s in s.isClosing = true; if s.running != 0 { cut(s.link) } }
         queue.async { [self] in drop() }
     }
+    /// Only inside the lock: nobody can end the connection meanwhile, and its socket can't belong to something else by then.
+    private func cut(_ link: OpaquePointer?) { if let link { let s = library.socket(link); if s >= 0 { shutdown(s, SHUT_RDWR) } } }
     private func drop() {
         cancelling.lock(); defer { cancelling.unlock() }
         let (link, canceller) = state.withLockUnchecked { s in let old = (s.link, s.canceller); s.link = nil; s.canceller = nil; s.transaction = .none; return old }
@@ -155,8 +161,7 @@ final class Postgres: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async { [self] in cancel(number) }
         // The server doesn't answer any more, so nothing can be stopped politely.
         DispatchQueue.global().asyncAfter(deadline: .now() + 4) { [self] in
-            let link = state.withLockUnchecked { $0.running == number ? $0.link : nil }
-            if let link { let s = library.socket(link); if s >= 0 { shutdown(s, SHUT_RDWR) } }
+            state.withLockUnchecked { s in if s.running == number { cut(s.link) } }
         }
     }
     private func cancel(_ number: Int) {
@@ -167,16 +172,61 @@ final class Postgres: @unchecked Sendable {
 
     // MARK: Asking
 
-    /// Runs one statement as someone wrote it. With more than `limit` rows, the rest isn't fetched.
-    func run(_ sql: String, limit: Int = .max) async throws(Problem) -> Answer { try await work { [self] in begin { $0.sendOne($1, sql, 0, nil, nil, nil, nil, 0) } rest: { link in read(link, limit: limit) } } }
+    /// Runs one statement, and nothing around it. It always goes to its end, also when only the first `limit` rows are kept: stopping it would undo what it does.
+    func run(_ sql: String, limit: Int = .max) async throws(Problem) -> Answer { try await work { [self] in one(sql, limit) } }
+    /// The server takes exactly one statement this way, so nothing can hide behind it.
+    private func one(_ sql: String, _ limit: Int, mayStop: Bool = false) -> Result<Answer, Problem> { begin { $0.sendOne($1, sql, 0, nil, nil, nil, nil, 0) } rest: { read($0, limit: limit, mayStop: mayStop) } }
+    /// Some of our own, in one step.
+    private func tell(_ sql: String) -> Result<Answer, Problem> { begin { $0.send($1, sql) } rest: { read($0, limit: .max) } }
+    private static let keep = "release savepoint linger_run", undo = "rollback to savepoint linger_run; release savepoint linger_run"
 
-    /// The same, but it can't change anything, whatever it turns out to be. The server takes one statement at a time here, so nothing can hide behind it.
-    func runReading(_ sql: String, limit: Int = .max) async throws(Problem) -> Answer {
+    /// Someone's own statement that only reads. The server makes sure of that: with anything else, 25006 comes back and nothing has happened.
+    /// `keeps`: what it sets for the connection stays.
+    func read(_ sql: String, limit: Int = .max, keeps: Bool = false) async throws(Problem) -> Answer {
         try await work { [self] in
-            let start = begin { $0.send($1, "begin read only") } rest: { read($0, limit: .max) }
+            guard transaction != .failed else { return .failure(.isBroken) }
+            let isInside = transaction == .open, start = tell(isInside ? "savepoint linger_run; set transaction read only" : "begin read only")
             guard case .success = start else { return start }
-            let r = begin { $0.sendOne($1, sql, 0, nil, nil, nil, nil, 0) } rest: { read($0, limit: limit, mayStop: true) }
-            if isOpen { _ = begin { $0.send($1, "rollback") } rest: { read($0, limit: .max) } }
+            let r = one(sql, limit, mayStop: true)
+            // It can have been stopped because there was enough, and then this part of the transaction is over.
+            if isOpen { let isWhole = transaction == .open; _ = tell(isInside ? (isWhole ? Self.keep : Self.undo) : isWhole && keeps ? "commit" : "rollback") }
+            return r
+        }
+    }
+
+    /// Someone's own statement that does something. A mistake in it doesn't spoil a transaction that is open.
+    /// `isAlone`: it is about the transaction itself, so nothing can be put around it.
+    func change(_ sql: String, limit: Int = .max, isAlone: Bool = false) async throws(Problem) -> Answer {
+        try await work { [self] in
+            guard transaction == .open, !isAlone else { return one(sql, limit) }
+            let start = tell("savepoint linger_run"); guard case .success = start else { return start }
+            let r = one(sql, limit)
+            guard isOpen, transaction != .none else { return r }
+            if case .failure(let p) = tell(transaction == .open ? Self.keep : Self.undo), case .success = r { return .failure(p) }
+            return r
+        }
+    }
+
+    /// A change of our own that has to hit exactly one row. `check` gets what stands there now and keeps it from changing, and that has to be what is expected.
+    func edit(_ sql: String, check: String? = nil, expected: [String?] = []) async throws(Problem) -> Answer {
+        try await work { [self] in
+            guard transaction != .failed else { return .failure(.isBroken) }
+            let isInside = transaction == .open
+            func fail(_ p: Problem) -> Result<Answer, Problem> { if isOpen { _ = tell(isInside ? Self.undo : "rollback") }; return .failure(p) }
+            func none(_ n: Int) -> Problem { n == 0 ? Problem(text: "This row isn’t there any more. Nothing was changed.", code: Problem.gone) : Problem(text: "This is about \(n) rows, not one. Nothing was changed.", code: Problem.several) }
+            switch tell((isInside ? "savepoint linger_run" : "begin") + (check.map { "; " + $0 } ?? "")) {
+            case .failure(var p): p.position = nil; return fail(p)
+            case .success(let a) where check != nil:
+                guard a.rows.count == 1 else { return fail(none(a.rows.count)) }
+                if a.rows[0] != expected { return fail(Problem(text: "Someone has changed this meanwhile. Nothing was changed.", code: Problem.changed, found: a.rows[0])) }
+            case .success: break
+            }
+            let r = one(sql, .max)
+            guard case .success(let a) = r else { if case .failure(let p) = r { return fail(p) }; return r }
+            let n = a.command.split(separator: " ").last.flatMap { Int($0) } ?? 0
+            guard n == 1 else { return fail(none(n)) }
+            // Some rules are only checked here, and then nothing is kept.
+            if case .failure(let p) = tell(isInside ? Self.keep : "commit") { return .failure(p) }
             return r
         }
     }
@@ -184,12 +234,13 @@ final class Postgres: @unchecked Sendable {
     /// Runs something that only looks. The server itself makes sure of that, and of the time it may take. All of it goes there and back in one step.
     func look(_ sql: String, seconds: Double) async throws(Problem) -> Answer {
         try await work { [self] in
+            guard transaction != .failed else { return .failure(.isBroken) }
             // Someone's own open transaction: look at things as they are in there, without leaving a trace in it.
             let isInside = transaction == .open, start = isInside ? "savepoint linger_look; set local statement_timeout = \(Int(seconds * 1000)); " : "begin read only; set local statement_timeout = \(Int(seconds * 1000)); "
-            let r = begin { $0.send($1, start + sql + (isInside ? "\n; rollback to linger_look; release linger_look" : "\n; commit")) } rest: { read($0, limit: .max) }
+            let r = tell(start + sql + (isInside ? "\n; rollback to linger_look; release linger_look" : "\n; commit"))
             guard case .failure(var problem) = r else { return r }
             if let p = problem.position { problem.position = p - start.count }
-            if !problem.isLost { _ = begin { $0.send($1, isInside ? "rollback to linger_look; release linger_look" : "rollback") } rest: { read($0, limit: .max) } }
+            if !problem.isLost { _ = tell(isInside ? "rollback to linger_look; release linger_look" : "rollback") }
             return .failure(problem)
         }
     }
@@ -213,9 +264,9 @@ final class Postgres: @unchecked Sendable {
         return r
     }
 
-    /// Takes in everything that comes back, up to the limit. With several results, the last one with columns counts.
+    /// Takes in everything that comes back, and keeps as much as the limit allows. With several results, the last one with columns counts.
     private func read(_ link: OpaquePointer, limit: Int, mayStop: Bool = false) -> Result<Answer, Problem> {
-        let l = library, wasOpen = transaction == .open && !mayStop
+        let l = library
         if limit < .max { if let chunks = l.chunks { _ = chunks(link, 200) } else { _ = l.singleRows(link) } }
         var a = Answer(), problem: Problem?, isEnough = false, isNew = true
         while let r = l.next(link) {
@@ -225,7 +276,7 @@ final class Postgres: @unchecked Sendable {
                 let columns = l.columnCount(r), isPart = l.replyStatus(r) != 2
                 if isNew { a.columns = (0..<columns).map { c in Field(name: l.columnName(r, c).map { String(cString: $0) } ?? "", type: l.columnType(r, c), table: l.columnTable(r, c), number: Int(l.columnNumber(r, c))) }; a.rows = []; isNew = false }
                 for i in 0..<l.rowCount(r) where !isEnough {
-                    if a.rows.count == limit { a.hasMore = true; isEnough = true; if !wasOpen { state.withLockUnchecked { $0.running }.let(cancel) }; break }
+                    if a.rows.count == limit { a.hasMore = true; isEnough = true; if mayStop { cancel(state.withLockUnchecked { $0.running }) }; break }
                     a.rows.append((0..<columns).map { c in l.isNull(r, i, c) == 1 ? nil : l.value(r, i, c).map { v in String(decoding: UnsafeRawBufferPointer(start: v, count: Int(l.length(r, i, c))), as: UTF8.self) } })
                 }
                 if !isPart { a.command = l.command(r).map { String(cString: $0) } ?? ""; isNew = true }
@@ -244,20 +295,41 @@ final class Postgres: @unchecked Sendable {
         return problem.map { .failure($0) } ?? .success(a)
     }
 
-    /// Writes all rows to a file, as they come. Says how many there were.
+    /// Writes all rows to a file, as they come. Says how many there were. What was there before stays until everything is written.
     func save(_ sql: String, to file: URL) async throws(Problem) -> Int {
+        let new = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).\(getpid()).new")
+        guard FileManager.default.createFile(atPath: new.path, contents: nil), let out = try? FileHandle(forWritingTo: new) else { throw Problem(text: "\(file.lastPathComponent) can’t be written there.") }
+        do throws(Problem) {
+            let n = try await copy(sql) { try out.write(contentsOf: $0) }
+            do { try out.close() } catch { throw Problem(text: "\(file.lastPathComponent) can’t be written. \(error.localizedDescription)") }
+            guard rename(new.path, file.path) == 0 else { throw Problem(text: "\(file.lastPathComponent) can’t be written there.") }
+            return n
+        } catch { try? out.close(); try? FileManager.default.removeItem(at: new); throw error }
+    }
+
+    /// All rows as lines with commas. At the first one that can't be put away, it stops.
+    func copy(_ sql: String, _ put: @escaping @Sendable (Data) throws -> Void) async throws(Problem) -> Int {
         try await work { [self] in
-            let new = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).\(getpid()).new"), start = "begin read only; copy (", l = library
+            guard transaction != .failed else { return .failure(.isBroken) }
+            let isInside = transaction == .open, start = (isInside ? "savepoint linger_look" : "begin read only") + "; copy (", l = library
             let r = begin { $0.send($1, start + sql + "\n) to stdout (format csv, header)") } rest: { link in
                 var count = 0, problem: Problem?
                 while let r = l.next(link) {
                     defer { l.clear(r) }
                     switch l.replyStatus(r) {
                     case 3:
-                        guard FileManager.default.createFile(atPath: new.path, contents: nil), let out = try? FileHandle(forWritingTo: new) else { problem = Problem(text: "The file can’t be written."); cancel(state.withLockUnchecked { $0.running }); break }
-                        var line: UnsafeMutablePointer<CChar>?, data = Data(), n = l.copyData(link, &line, 0)
-                        while n > 0 { data.append(UnsafeRawPointer(line!).assumingMemoryBound(to: UInt8.self), count: Int(n)); l.free(line); count += 1; if data.count > 1_000_000 { try? out.write(contentsOf: data); data.removeAll(keepingCapacity: true) }; n = l.copyData(link, &line, 0) }
-                        try? out.write(contentsOf: data); try? out.close()
+                        var data = Data(), line: UnsafeMutablePointer<CChar>?
+                        func write() {
+                            guard problem == nil, !data.isEmpty else { return }
+                            do { try put(data) } catch { problem = Problem(text: "The file can’t be written. \(error.localizedDescription)"); cancel(state.withLockUnchecked { $0.running }) }
+                            data.removeAll(keepingCapacity: true)
+                        }
+                        // Everything has to be taken in, also when nobody wants it any more. Otherwise the connection can't go on.
+                        while case let n = l.copyData(link, &line, 0), n > 0 {
+                            if problem == nil { data.append(UnsafeRawPointer(line!).assumingMemoryBound(to: UInt8.self), count: Int(n)); count += 1 }
+                            l.free(line); if data.count > 1_000_000 { write() }
+                        }
+                        write()
                     case 0, 1, 2: break
                     default:
                         func field(_ c: Character) -> String? { l.problem(r, Int32(c.asciiValue!)).map { String(cString: $0) } }
@@ -267,13 +339,8 @@ final class Postgres: @unchecked Sendable {
                 var a = Answer(); a.command = "\(max(0, count - 1))"
                 return problem.map { .failure($0) } ?? .success(a)
             }
-            if isOpen { _ = begin { $0.send($1, "rollback") } rest: { read($0, limit: .max) } }
-            switch r {
-            case .failure(let p): try? FileManager.default.removeItem(at: new); return .failure(p)
-            case .success(let a): return rename(new.path, file.path) == 0 ? .success(Int(a.command) ?? 0) : .failure(Problem(text: "The file can’t be written."))
-            }
+            if isOpen { _ = tell(isInside ? "rollback to linger_look; release linger_look" : "rollback") }
+            return r.map { Int($0.command) ?? 0 }
         }
     }
 }
-
-private extension Int { func `let`(_ body: (Int) -> Void) { body(self) } }

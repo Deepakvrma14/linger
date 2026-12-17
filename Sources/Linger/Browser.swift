@@ -562,8 +562,8 @@ struct BrowserMemory: Codable, Equatable, Sendable {
 
     private func send(_ s: SQLStatement) async throws(Problem) -> Postgres.Answer {
         let isReading = s.purpose == .reads, text = s.text, most = isReading ? Self.most : 10_000
-        if isFixed { return try await ask { (c) async throws(Problem) in try await c.runReading(text, limit: most) } }
-        if isReading, main?.transaction != .open { return try await ask { (c) async throws(Problem) in try await c.run(text, limit: most) } }
+        if isFixed { return try await ask { (c) async throws(Problem) in try await c.read(text, limit: most) } }
+        if isReading, main?.transaction != .open { return try await ask { (c) async throws(Problem) in try await c.read(text, limit: most) } }
         // A connection that has been quiet for a while may be dead. Better to find out with something harmless.
         if main?.transaction == Postgres.Transaction.none, Date().timeIntervalSince(lastUsed) > 20 { _ = try await ask { (c) async throws(Problem) in try await c.run("select 1") } }
         let p = try await connection(), wasInside = p.transaction != .none

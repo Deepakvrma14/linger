@@ -59,7 +59,7 @@ extension Windows {
     }
     private func atTheSide() -> String { r.window.contentView!.layoutSubtreeIfNeeded(); return r.words(in: r.main.sidebarView).joined(separator: " ") }
     @Test func choosesOneOfManyDatabases() async {
-        defer { r.end() }; let own = LivePostgres.shopOfItsOwn(), d = r.model.databases
+        defer { r.end() }; let own = LivePostgres.shopOfItsOwn("ashop"), d = r.model.databases
         r.home.write("config/databases.conf", ["dev", "prod"].map { "[\($0)]\nhost = \(LivePostgres.folder)\nuser = me\n" }.joined(separator: "\n")); d.refresh(); d.browse("dev"); #expect(await r.wait { b.phase == .open }); await settle()
         #expect(await r.wait { atTheSide().contains(own) && atTheSide().contains("Find a database") }, "\(atTheSide())"); #expect(r.words(in: v).joined(separator: " ").contains("databases, signed in as me"), "\(r.words(in: v))")
         #expect(await r.wait { (r.window.firstResponder as? NSView)?.isDescendant(of: r.main.sidebarView) == true }); await press(own); await r.pause(0.1); r.key("\r", 36); #expect(await r.wait { d.shown?.name == "dev/" + own && b.phase == .open && !b.isBusy }, "\(String(describing: d.shown?.name))")

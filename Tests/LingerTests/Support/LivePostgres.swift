@@ -31,7 +31,7 @@ enum LivePostgres {
     private static let count = Counter()
     private final class Counter: @unchecked Sendable { private let lock = NSLock(); private var n = 0; func next() -> Int { lock.withLock { n += 1; return n } } }
     /// A shop that only this test has.
-    static func shopOfItsOwn() -> String { let name = "shop\(count.next())"; run("createdb", ["-h", folder, "-U", "me", "-T", "pattern", name], folder); return name }
+    static func shopOfItsOwn(_ name: String = "shop\(count.next())") -> String { run("createdb", ["-h", folder, "-U", "me", "-T", "pattern", name], folder); return name }
 
     static let shop = #"""
     create type mood as enum ('calm', 'happy', 'angry');

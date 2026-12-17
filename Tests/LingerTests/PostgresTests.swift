@@ -9,6 +9,7 @@ import Testing
         try await p.open(["host": LivePostgres.folder, "user": "me", "dbname": database].merging(more) { $1 }); return p
     }
     private func problem(_ p: Postgres, _ sql: String) async -> Postgres.Problem? { do { _ = try await p.run(sql); return nil } catch { return error } }
+    private func problem(_ body: () async throws(Postgres.Problem) -> Void) async -> Postgres.Problem? { do { try await body(); return nil } catch { return error } }
 
     @Test func readsRows() async throws {
         let p = try await connect(), a = try await p.run("select id, name, note, is_active, null as nothing, 'né 😀' as odd, '' as empty from users order by id limit 2")
@@ -16,12 +17,50 @@ import Testing
         #expect(a.rows == [["1", "Ben Meyer", nil, "t", nil, "né 😀", ""], ["2", "Chitra Iyer", nil, "t", nil, "né 😀", ""]] && !a.hasMore && a.command == "SELECT 2" && a.seconds < 2, "\(a.rows)"); p.close()
     }
     @Test func stopsWhenThereIsEnough() async throws {
-        let p = try await connect(), start = Date(), a = try await p.run("select i, repeat('x', 100) from (select generate_series(1, 200000000) i) x", limit: 1000)
+        let p = try await connect(), start = Date(), many = "select i, repeat('x', 100) from (select generate_series(1, 200000000) i) x", a = try await p.read(many, limit: 1000)
         #expect(a.rows.count == 1000 && a.hasMore && a.rows.last?[0] == "1000" && Date().timeIntervalSince(start) < 4, "\(Date().timeIntervalSince(start))")
-        #expect(try await p.run("select 1").rows == [["1"]] && p.transaction == .none, "the connection goes on")
-        #expect(try await p.run("select i from generate_series(1, 1000) i", limit: 1000).hasMore == false)
-        // Inside a transaction of one's own, stopping would spoil it.
-        _ = try await p.run("begin"); let b = try await p.run("select i from generate_series(1, 5000) i", limit: 10); #expect(b.rows.count == 10 && b.hasMore && p.transaction == .open); p.close()
+        #expect(try await p.read("select 1").rows == [["1"]] && p.transaction == .none, "the connection goes on"); #expect(try await p.read("select i from generate_series(1, 1000) i", limit: 1000).hasMore == false)
+        // Inside a transaction of one's own as well, and that stays as it is.
+        _ = try await p.run("begin"); let again = Date(), b = try await p.read(many, limit: 10); #expect(b.rows.count == 10 && b.hasMore && p.transaction == .open && Date().timeIntervalSince(again) < 4); p.close()
+    }
+    @Test func readingCannotChangeAnything() async throws {
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); func left() -> String { LivePostgres.psql(name, "select count(*) from plain") }
+        _ = try await p.change("create function tidy() returns bigint language sql as 'delete from plain where a > 20; select count(*) from plain'")
+        for sql in ["select tidy()", "select * from plain for update", "select nextval('users_id_seq')"] { #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.read(sql) }?.code == "25006", "\(sql)"); #expect(p.transaction == .none) }; #expect(left() == "30")
+        // In someone's own transaction too, which goes on as if nothing had been.
+        _ = try await p.run("begin"); _ = try await p.change("delete from plain where a = 1"); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.read("select tidy()") }?.code == "25006"); #expect(p.transaction == .open)
+        #expect(try await p.read("select count(*) from plain").rows == [["29"]]); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.read("select x") }?.code == "42703"); #expect(p.transaction == .open); _ = try await p.change("delete from plain where a = 2"); #expect(try await p.run("commit").command == "COMMIT"); #expect(left() == "28")
+        // What someone sets for the connection stays, if that's what they want.
+        let set = "select set_config('search_path', 'audit', false)"; _ = try await p.read(set); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.read("select count(*) from log") } != nil); _ = try await p.read(set, keeps: true); #expect(try await p.read("select count(*) from log").rows == [["40"]]); p.close()
+    }
+    @Test func changesGoToTheirEnd() async throws {
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name)
+        let a = try await p.change("insert into plain select i from generate_series(1, 30000) i returning a", limit: 10); #expect(a.rows.count == 10 && a.hasMore && a.command == "INSERT 0 30000"); #expect(LivePostgres.psql(name, "select count(*) from plain") == "30030", "showing only some of the rows undoes nothing")
+        // A mistake doesn't spoil an open transaction.
+        _ = try await p.change("begin", isAlone: true); _ = try await p.change("delete from plain where b is null"); let e = await problem { () async throws(Postgres.Problem) in _ = try await p.change("delete from plain where x = 1") }; #expect(e?.code == "42703" && e?.position == 25 && p.transaction == .open, "\(String(describing: e))")
+        #expect(try await p.read("select count(*) from plain").rows == [["30"]]); #expect(try await p.change("commit", isAlone: true).command == "COMMIT" && p.transaction == .none); #expect(LivePostgres.psql(name, "select count(*) from plain") == "30")
+        // Some things can only be done on their own.
+        #expect(try await p.change("vacuum plain").command == "VACUUM"); p.close()
+    }
+    @Test func editsHitExactlyOneRow() async throws {
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); func now(_ id: Int) -> String { LivePostgres.psql(name, "select name from users where id = \(id)") }
+        func check(_ id: Int) -> String { "select name from users where id = \(id) for no key update" }
+        let a = try await p.edit("update users set name = 'Zoë' where id = 2 returning name, id", check: check(2), expected: ["Chitra Iyer"]); #expect(a.rows == [["Zoë", "2"]] && a.command == "UPDATE 1" && p.transaction == .none && now(2) == "Zoë")
+        // Someone else has been faster.
+        let e = await problem { () async throws(Postgres.Problem) in _ = try await p.edit("update users set name = 'Max' where id = 2", check: check(2), expected: ["Chitra Iyer"]) }; #expect(e?.code == Postgres.Problem.changed && e?.found == ["Zoë"] && p.transaction == .none && now(2) == "Zoë", "\(String(describing: e))")
+        #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("update users set name = 'Max' where id = 9999", check: check(9999), expected: ["x"]) }?.code == Postgres.Problem.gone)
+        // It would have hit more, or nothing at all.
+        let many = await problem { () async throws(Postgres.Problem) in _ = try await p.edit("delete from plain where a in (3, 4)") }; #expect(many?.code == Postgres.Problem.several && many?.text.contains("2 rows") == true && LivePostgres.psql(name, "select count(*) from plain") == "30", "\(String(describing: many))"); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("delete from users where id = 9999") }?.code == Postgres.Problem.gone)
+        // In someone's own transaction, everything else in it stays.
+        _ = try await p.run("begin"); _ = try await p.change("delete from plain where a > 10"); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("delete from plain where a in (3, 4)") }?.code == Postgres.Problem.several); #expect(p.transaction == .open); _ = try await p.edit("update users set name = 'Max' where id = 3", check: check(3), expected: ["Dev Okafor"]); #expect(now(3) == "Dev Okafor" && p.transaction == .open)
+        _ = try await p.run("commit"); #expect(now(3) == "Max" && LivePostgres.psql(name, "select count(*) from plain") == "10"); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("update users set status = null where id = 3", check: check(3), expected: ["Max"]) }?.code == "23502"); #expect(p.transaction == .none); p.close()
+    }
+    @Test func aBrokenTransactionIsLeftAlone() async throws {
+        let p = try await connect(); _ = try await p.run("begin"); _ = try await p.run("savepoint mine"); _ = await problem(p, "select x"); #expect(p.transaction == .failed)
+        #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.look("select 1", seconds: 5) }?.code == "25P02"); #expect(p.transaction == .failed)
+        #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.read("select 1") }?.code == "25P02"); #expect(p.transaction == .failed)
+        #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.edit("delete from plain where a = 1") }?.code == "25P02"); #expect(p.transaction == .failed)
+        _ = try await p.run("rollback to mine"); #expect(p.transaction == .open, "so their own way back still works"); p.close()
     }
     @Test func saysWhatIsWrong() async throws {
         let p = try await connect(), e = try #require(await problem(p, "select emial from users"))
@@ -42,10 +81,10 @@ import Testing
         _ = try? await p.look("select x from plain", seconds: 5); #expect(p.transaction == .open); #expect(try await p.run("rollback").command == "ROLLBACK"); #expect(try await p.look("select count(*) from plain", seconds: 5).rows == [["30"]]); p.close()
     }
     @Test func someonesOwnStatementsCanBeKeptFromChangingAnything() async throws {
-        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); #expect(try await p.runReading("select a from plain order by a", limit: 3).rows == [["1"], ["2"], ["3"]] && p.transaction == .none)
-        for sql in ["delete from plain", "select set_config('transaction_read_only', 'off', false), nextval('users_id_seq')", "commit; delete from plain", "select 1; delete from plain", "do $$ begin delete from plain; end $$"] { do { _ = try await p.runReading(sql); Issue.record("\(sql) went through") } catch { #expect(["25006", "42601", "25001"].contains(error.code), "\(error)") }; #expect(p.transaction == .none && p.isOpen) }
-        for sql in ["set transaction read write", "set default_transaction_read_only = off", "commit", "begin"] { _ = try? await p.runReading(sql) }
-        do { _ = try await p.runReading("delete from plain"); Issue.record("went through") } catch {}; #expect(LivePostgres.psql(name, "select count(*) from plain") == "30"); p.close()
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name); #expect(try await p.read("select a from plain order by a", limit: 3).rows == [["1"], ["2"], ["3"]] && p.transaction == .none)
+        for sql in ["delete from plain", "select set_config('transaction_read_only', 'off', false), nextval('users_id_seq')", "commit; delete from plain", "select 1; delete from plain", "do $$ begin delete from plain; end $$"] { do { _ = try await p.read(sql); Issue.record("\(sql) went through") } catch { #expect(["25006", "42601", "25001"].contains(error.code), "\(error)") }; #expect(p.transaction == .none && p.isOpen) }
+        for sql in ["set transaction read write", "set default_transaction_read_only = off", "commit", "begin"] { _ = try? await p.read(sql) }
+        do { _ = try await p.read("delete from plain"); Issue.record("went through") } catch {}; #expect(LivePostgres.psql(name, "select count(*) from plain") == "30"); p.close()
     }
     @Test func canBeStopped() async throws {
         let p = try await connect(), start = Date(); async let long = problem(p, "select pg_sleep(20)"); try await Task.sleep(for: .seconds(0.3)); p.stop()
@@ -64,6 +103,17 @@ import Testing
         let p = try await connect(), file = URL(fileURLWithPath: LivePostgres.folder + "/out.csv"), n = try await p.save("select id, name, note from users order by id", to: file)
         let text = try String(contentsOf: file, encoding: .utf8); #expect(n == 420 && text.hasPrefix("id,name,note\n1,Ben Meyer,\n") && text.contains("\"Called twice.\nWants an invoice, and an answer by Friday.\"")); #expect(p.transaction == .none); #expect(try await p.run("select 1").rows == [["1"]])
         do { _ = try await p.save("select nothing", to: file); Issue.record("saved") } catch { #expect(error.position == 8 && (try? String(contentsOf: file, encoding: .utf8)) == text, "what was there stays") }; p.close()
+    }
+    @Test func savingDisturbsNothing() async throws {
+        let name = LivePostgres.shopOfItsOwn(), p = try await connect(name), file = URL(fileURLWithPath: LivePostgres.folder + "/some.csv"); _ = try await p.run("begin"); _ = try await p.change("delete from plain where a > 10")
+        #expect(try await p.save("select * from plain", to: file) == 10 && p.transaction == .open, "with what has been changed so far"); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.save("select x", to: file) }?.code == "42703"); #expect(p.transaction == .open); _ = try await p.run("commit"); #expect(LivePostgres.psql(name, "select count(*) from plain") == "10")
+        // Nowhere to write, or no room.
+        let start = Date(); #expect(await problem { () async throws(Postgres.Problem) in _ = try await p.save("select * from users", to: URL(fileURLWithPath: "/nowhere/x.csv")) }?.text.contains("can’t be written") == true); #expect(try await p.read("select 1").rows == [["1"]] && Date().timeIntervalSince(start) < 2)
+        let room = Counter(); let e = await problem { () async throws(Postgres.Problem) in _ = try await p.copy("select repeat('x', 1000) from generate_series(1, 3000000)") { data in if room.add(data.count) > 2_000_000 { throw CocoaError(.fileWriteOutOfSpace) } } }; #expect(e?.text.contains("space") == true && Date().timeIntervalSince(start) < 8, "\(String(describing: e))"); #expect(try await p.read("select 1").rows == [["1"]]); p.close()
+    }
+    private final class Counter: @unchecked Sendable { private let lock = NSLock(); private var n = 0; func add(_ more: Int) -> Int { lock.withLock { n += more; return n } } }
+    @Test func closingAtAnyMomentIsSafe() async throws {
+        for i in 0..<60 { let p = try await connect(); async let long = problem(p, "select pg_sleep(5)"); try await Task.sleep(for: .microseconds(i * 120)); p.stop(); if i % 2 == 0 { p.close() }; p.stop(); #expect(await long != nil); p.close(); p.stop() }
     }
     @Test func learnsWhatIsThere() async throws {
         let p = try await connect(), c = try Catalog(json: #require(try await p.look(Catalog.query, seconds: 10).rows[0][0]))
