@@ -38,11 +38,15 @@ import Network
             let r = SSHConfig.read(path, home: home), names = r.machines.map(\.name)
             let history = (try? Data(contentsOf: URL(fileURLWithPath: home + "/.zsh_history"))).map { String(decoding: $0, as: UTF8.self).split(separator: "\n").map(String.init) } ?? []
             var m = memory; m.look(at: names); let order = m.order(names, history: history)
-            DispatchQueue.main.async { MainActor.assumeIsolated { [weak self] in self?.found(names, order, r.places); then?() } }
+            let isFresh = ((try? FileManager.default.attributesOfItem(atPath: NSString(string: path).resolvingSymlinksInPath))?[.modificationDate] as? Date).map { $0.timeIntervalSinceNow > -86400 } ?? false
+            DispatchQueue.main.async { MainActor.assumeIsolated { [weak self] in self?.found(names, order, r.places, isFresh); then?() } }
         }
     }
-    private func found(_ names: [String], _ order: [String], _ places: [String]) {
+    /// `isFresh`: someone has changed the file today.
+    private func found(_ names: [String], _ order: [String], _ places: [String], _ isFresh: Bool) {
         let mayBeOld = watch.look(at: places); defer { if mayBeOld { refresh() } }
+        // The very first time, nobody can say which ones are new. If one may be, all of them can be seen.
+        if memory == MachineMemory(), isFresh, !names.isEmpty { showAll(true) }
         remember { $0.look(at: names) }
         let new = Set(names.filter { memory.new[$0] != nil })
         if model.machineNames != order { model.machineNames = order }; if model.newMachines != new { model.newMachines = new }

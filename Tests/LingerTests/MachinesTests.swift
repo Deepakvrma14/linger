@@ -5,7 +5,11 @@ import LingerCore
 
 extension Windows { @MainActor @Suite struct MachinesTests {
     private static let two = "Host a\n  HostName 10.0.0.1\n\nHost b\n"
-    private func open(_ config: String = two) async -> Rig { let r = Rig(nil, [".ssh/config": config, ".zsh_history": "ssh b\n"]); #expect(await r.wait { !r.model.machineNames.isEmpty }); return r }
+    /// Linger has been opened with these before.
+    private func open(_ config: String = two) async -> Rig {
+        let names = SSHConfig.machines(in: config).map { "\"\($0.name)\"" }.joined(separator: ", ")
+        let r = Rig(nil, [".ssh/config": config, ".zsh_history": "ssh b\n", "support/machines.json": "{\"format\": \"linger\", \"content\": {\"seen\": [\(names)]}}"]); #expect(await r.wait { !r.model.machineNames.isEmpty }); return r
+    }
     private func file(_ r: Rig) -> String { r.home.url.path + "/.ssh/config" }
     private func add(_ text: String, to file: String) { let h = FileHandle(forWritingAtPath: file); _ = try? h?.seekToEnd(); try? h?.write(contentsOf: Data(text.utf8)); try? h?.close() }
     private func atTheSide(_ r: Rig) async -> String { await r.pause(0.15); r.window.contentView!.layoutSubtreeIfNeeded(); return r.words(in: r.main.sidebarView).joined(separator: " ") }
@@ -22,6 +26,11 @@ extension Windows { @MainActor @Suite struct MachinesTests {
     /// It is read once before it is watched. What comes in between counts, too.
     @Test func nothingIsMissedAtTheStart() async {
         let r = Rig(nil, [".ssh/config": Self.two]); defer { r.end() }; for i in 1...40 { add("\nHost n\(i)\n", to: file(r)); await r.pause(0.002) }; #expect(await r.wait(3) { r.model.machineNames.count == 42 }, "\(r.model.machineNames.count)")
+    }
+    /// Then nobody can say which ones are new. When the file was changed today, one of them probably is.
+    @Test func theVeryFirstTimeAllOfThemCanBeSeenWhenOneIsLikelyNew() async {
+        let r = Rig(nil, [".ssh/config": (1...9).map { "Host box-\($0)\n" }.joined()]); defer { r.end() }; #expect(await r.wait { r.model.showsAllMachines && r.model.machineNames.count == 9 } && r.model.newMachines.isEmpty); r.model.machines.showAll(false); let again = r.openAgain(); #expect(await r.wait { again.machineNames.count == 9 }); #expect(!again.showsAllMachines, "only once")
+        try? FileManager.default.removeItem(atPath: r.home.url.path + "/support/machines.json"); try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3 * 86400)], ofItemAtPath: file(r)); let late = r.openAgain(); #expect(await r.wait { late.machineNames.count == 9 }); #expect(!late.showsAllMachines)
     }
     @Test func aFileThatComesLaterIsNoticed() async {
         let r = await open(); defer { r.end() }; var names: [String] { r.model.machineNames }; try? FileManager.default.removeItem(atPath: file(r)); #expect(await r.wait(3) { names.isEmpty }, "\(names)"); r.home.write(".ssh/config", "Host b\nHost c\n"); #expect(await r.wait(3) { names == ["c", "b"] }, "\(names)")
