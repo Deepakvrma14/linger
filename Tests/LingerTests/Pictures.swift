@@ -4,6 +4,7 @@ import Testing
 @testable import Linger
 
 /// Pictures of the database view, for looking at. Only with LINGER_PICTURES=<folder>.
+extension Windows {
 @MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["LINGER_PICTURES"] != nil && LivePostgres.isInstalled)) struct Pictures {
     func take(_ r: Rig, _ name: String, _ view: NSView? = nil) {
         let v = view ?? r.window.contentView!; v.layoutSubtreeIfNeeded()
@@ -40,4 +41,5 @@ import Testing
         let wish = ProcessInfo.processInfo.environment["LINGER_THEME"] ?? "dusk"
         let r = Rig { $0.theme = wish }; defer { r.end() }; r.model.tab = .databases; r.model.databases.add(); await r.pause(0.5); take(r, "\(wish)-b-first")
     }
+}
 }

@@ -4,6 +4,7 @@ import Testing
 @testable import Linger
 
 /// Adding databases without touching the file.
+extension Windows {
 @MainActor @Suite(.serialized) struct DatabaseFormTests {
     private let r = Rig()
     private var d: Databases { r.model.databases }
@@ -38,4 +39,5 @@ import Testing
         d.add(); await r.pause(0.2); let words = r.words(in: r.window.contentView!).joined(separator: " "); for w in ["Add a database", "Name", "staging", "Host", "Password", "Read-only", "Save and Open"] { #expect(words.contains(w), "\(w): \(words)") }
         r.key("\u{1b}", 53); #expect(r.model.panel == nil)
     }
+}
 }

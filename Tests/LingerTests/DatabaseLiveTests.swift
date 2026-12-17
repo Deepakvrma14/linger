@@ -7,6 +7,7 @@ import Testing
 private let postgres = "/opt/homebrew/opt/postgresql@18/bin"
 
 /// With a real Postgres of their own, reachable only through a file in the test's folder. Skipped where none is installed.
+extension Windows {
 @MainActor @Suite(.serialized, .enabled(if: FileManager.default.isExecutableFile(atPath: postgres + "/initdb"))) struct DatabaseLiveTests {
     private func server(_ files: [String: String] = [:], _ body: (Rig, String) async -> Void) async {
         let r = Rig(nil, files), home = r.home.url.path, data = home + "/pg"
@@ -81,4 +82,5 @@ private let postgres = "/opt/homebrew/opt/postgresql@18/bin"
         threading.Thread(target=copy, args=(c, u), daemon=True).start(); copy(u, c)
     while True: threading.Thread(target=serve, args=(s.accept()[0],), daemon=True).start()
     """
+}
 }

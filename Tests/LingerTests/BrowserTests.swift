@@ -4,6 +4,7 @@ import Testing
 @testable import Linger
 
 /// Looking at databases, without the window but with a real server.
+extension Windows {
 @MainActor @Suite(.serialized, .enabled(if: LivePostgres.isInstalled)) struct BrowserTests {
     private func open(_ name: String = "dev", _ databases: [String: String] = [:], _ more: String = "") async -> (Rig, Browser) {
         let r = Rig(), all = databases.isEmpty ? [name: "shop"] : databases
@@ -168,4 +169,5 @@ import Testing
         #expect(await r.wait { if case .failed = b.phase { true } else { false } }); #expect(b.phase == .failed("No such file or directory. Is the server running locally and accepting connections on that socket?") || "\(b.phase)".contains("No such file"), "\(b.phase)")
         r.home.write("config/databases.conf", "[dev]\nhost = \(LivePostgres.folder)\nuser = me\ndatabase = shop\n"); r.model.databases.refresh(); b.tryAgain(); #expect(await r.wait { b.phase == .open })
     }
+}
 }

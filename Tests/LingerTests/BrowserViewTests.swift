@@ -4,6 +4,7 @@ import Testing
 @testable import Linger
 
 /// The same with clicks and keys, as someone does it.
+extension Windows {
 @MainActor @Suite(.serialized, .enabled(if: LivePostgres.isInstalled)) struct BrowserViewTests {
     private let r = Rig()
     private var b: Browser { r.model.databases.shown! }
@@ -150,4 +151,5 @@ import Testing
         defer { r.end() }; await start(table: "empty"); await r.pause(0.1); #expect(r.words(in: v).joined(separator: " ").contains("This table is empty")); b.go(to: b.catalog!.find(schema: nil, name: "users")!); await settle(); b.search("nobody is called this"); await settle(); await r.pause(0.1); #expect(r.words(in: v).joined(separator: " ").contains("No rows like that"))
         b.clearConditions(); await settle(); #expect(b.page.rows.count == 200); r.home.write("config/databases.conf", "[dev]\nhost = /nowhere\n"); r.model.databases.refresh(); b.leave(); #expect(v.isHidden && !r.model.showsDatabase); r.model.databases.browse("dev"); #expect(await r.wait { if case .failed = b.phase { true } else { false } }); await r.pause(0.1); #expect(r.words(in: v).joined(separator: " ").contains("Try Again"))
     }
+}
 }

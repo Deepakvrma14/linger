@@ -5,6 +5,7 @@ import Testing
 @testable import Linger
 
 /// The app as a whole, the way someone uses it.
+extension Windows {
 @MainActor @Suite(.serialized) struct AppTests {
     private func rig(_ workspace: Workspace? = nil, _ files: [String: String] = [:], _ body: (Rig) async -> Void) async {
         let r = Rig(workspace, files); #expect(await r.ready(r.here), "\(r.screen(r.here))")
@@ -585,4 +586,5 @@ import Testing
             c.find(); await r.press("apple"); #expect(await r.wait(3) { r.marked(id) == visible }, "\(r.marked(id) ?? "-") \(visible)")
         }
     }
+}
 }
