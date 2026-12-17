@@ -19,7 +19,7 @@ public struct Pulse: Sendable {
 
     /// The share of the last ten seconds in which programs had to wait, from which on it is worth a word, and below which it is over.
     private static func limits(_ cause: Cause) -> (from: Double, until: Double) {
-        switch cause { case .memory: (10, 4); case .disk: (30, 15); case .processor: (60, 35) }
+        switch cause { case .memory: (10, 4); case .disk: (35, 20); case .processor: (60, 35) }
     }
 
     /// A line from there, and the seconds it took. Returns what to ask next, if anything.

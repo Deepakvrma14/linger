@@ -6,6 +6,8 @@ struct PulseTests {
 
     @Test func saysNothingWhileAllIsWell() {
         #expect(after(["1 0.00 0.00 0.00", "2 12.10 31.00 0.30"]).trouble == nil)
+        // Ten minutes of ordinary work on a machine with a database: half of the time below 4, and once up to this.
+        var p = Pulse(); #expect(p.heard("1 28.90 11.50 0.20", after: 0.04) == nil); #expect(p.heard("2 33.00 11.50 0.20", after: 0.04) == nil && p.trouble == nil)
         #expect(after(["1", "2", "3"]).trouble == nil, "a machine that can't tell")
         #expect(after(["", "x y z", "1 a b c", "who", "who grep", "Welcome to dev 99 99 99", "1 -50 nan inf"]).trouble == nil, "and what isn't an answer")
     }
@@ -15,7 +17,7 @@ struct PulseTests {
         #expect(p.heard("1 45.26 1.77 0.36", after: 0.05) == "who disk" && p.trouble == nil, "first it asks who it is")
         #expect(p.heard("who claude/grep", after: 1.2) == nil && p.trouble == .busy(.disk, by: "Claude’s grep"))
         #expect(p.heard("2 27.84 0.50 0.00", after: 0.05) == nil && p.trouble == .busy(.disk, by: "Claude’s grep"), "it doesn't come and go")
-        #expect(p.heard("3 14.00 0.50 0.00", after: 0.05) == nil && p.trouble == nil, "it is over")
+        #expect(p.heard("3 18.87 3.00 0.00", after: 0.05) == nil && p.trouble == nil, "it is over, although the database there goes on")
         #expect(p.heard("4 21.58 0.50 0.00", after: 0.05) == nil && p.trouble == nil)
     }
     @Test func asksAgainBecauseItMayBeSomeoneElseByThen() {
