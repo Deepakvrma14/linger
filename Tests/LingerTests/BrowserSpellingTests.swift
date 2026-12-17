@@ -81,7 +81,9 @@ extension Windows.BrowserTests {
         let name = own(Self.shifts), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
         await run(r, b, "set datestyle to 'SQL, DMY'"); await go(r, b, "shift"); change(b, at(b, "01/02/2026", "day"), "who", "Mine"); cut(name); await save(r, b); #expect(shifts(name) == "2026-01-02, 2026-02-01" && b.unsaved == 1, "\(shifts(name)), \(said(b))")
         await save(r, b); #expect(shifts(name) == "2026-01-02, 2026-02-01 Mine" && b.unsaved == 0, "\(shifts(name)), \(said(b))"); #expect(column(b, "day").contains("2026-02-01"), "\(column(b, "day"))")
-        change(b, at(b, "2026-02-01", "day"), "who", "Two"); await save(r, b); await run(r, b, "set datestyle to 'SQL, DMY'"); change(b, at(b, "01/02/2026", "day"), "who", "Three"); await save(r, b); cut(name); b.act(); await settled(r, b); if b.remark?.button == "Put Back" { b.act(); await settled(r, b) }
+        change(b, at(b, "2026-02-01", "day"), "who", "Two"); await save(r, b); await run(r, b, "set datestyle to 'SQL, DMY'"); change(b, at(b, "01/02/2026", "day"), "who", "Three"); await save(r, b); cut(name); b.act(); await settled(r, b); #expect(b.remark?.button == "Put Back" && column(b, "day").contains("2026-02-01"), "\(said(b))")
+        // The same value again is no change. The way back is still about the day it was about.
+        change(b, 0, "who", column(b, "who")[0]); #expect(b.unsaved == 0 && b.remark?.button == "Put Back"); b.act(); await settled(r, b)
         #expect(shifts(name) == "2026-01-02, 2026-02-01 Two", "\(shifts(name)), \(said(b))")
     }
     /// In the line, it is written as it was when it was changed. Whatever isn't just that is run as it stands there, and would be about another day.
@@ -117,6 +119,12 @@ extension Windows.BrowserTests {
         // While something is being saved, too.
         await run(r, b, "reset datestyle"); change(b, at(b, "2"), "name", "slow"); await run(r, b, "set datestyle to 'SQL, DMY'"); let line = b.sql; b.save(); await r.pause(0.2); #expect(b.isSaving); b.sql = line.replacingOccurrences(of: " where", with: ", due = '07/08/2026' where"); await settled(r, b); #expect(b.unsaved == 1, "\(said(b))")
         await save(r, b); if b.problem?.question != nil { await save(r, b) }; #expect(tasks(name) == "1 y 2026-06-05 0, 2 slow 2026-08-07 3600, 3 c", "\(tasks(name)), \(said(b))")
+    }
+    /// In such a result, the same text is two different days.
+    @Test func aResultThatSetsItItselfStaysAsItIs() async {
+        let name = own(Self.shifts), (r, b) = await open("dev", ["dev": name]); defer { r.end() }; await go(r, b, "shift")
+        await run(r, b, "select set_config('DateStyle', case when day < '2026-02-01' then 'SQL, DMY' else 'SQL, MDY' end, false) as s, day, who from shift order by day"); #expect(column(b, "day") == ["02/01/2026", "02/01/2026"], "\(b.page.rows)"); change(b, 1, "who", "Mine"); #expect(!b.canChange(row: 1) && b.unsaved == 0, "\(b.sql)")
+        await run(r, b, "select day, who from shift order by day"); #expect(b.canChange(row: 1, column: 1)); change(b, 1, "who", "Mine"); await save(r, b); #expect(shifts(name) == "2026-01-02, 2026-02-01 Mine", "\(shifts(name)), \(said(b))")
     }
     /// A menu can be open for a row while the rows are read again.
     @Test func aRowFromBeforeIsRefusedToo() async {

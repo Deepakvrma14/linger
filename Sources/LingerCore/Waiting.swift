@@ -8,9 +8,9 @@ public struct Waiting: Equatable, Sendable {
         public let table: Relation, facts: TableFacts, row: [String: String?], spelling: Spelling?
         public init(table: Relation, facts: TableFacts, row: [String: String?], spelling: Spelling? = nil) { self.table = table; self.facts = facts; self.row = row; self.spelling = spelling }
         var id: RowChange.ID? { RowChange(table, facts, row: row)?.id }
-        /// The same row once these have been saved. `stored`: those rows as they are now. Only what was written there is certainly nobody else's work. `other`: how dates are written in that.
-        public func after(_ done: [RowChange], _ stored: [[String: String?]], as other: Spelling? = nil) -> Row {
-            guard other == spelling, let id, let i = done.firstIndex(where: { $0.id == id }), done[i].kind == .values else { return self }
+        /// The same row once these have been saved. `stored`: those rows as they are now. Only what was written there is certainly nobody else's work.
+        public func after(_ done: [RowChange], _ stored: [[String: String?]]) -> Row {
+            guard let id, let i = done.firstIndex(where: { $0.id == id }), done[i].kind == .values else { return self }
             return Row(table: table, facts: facts, row: row.merging(stored[i].filter { n, _ in done[i][n] != nil }) { $1 }, spelling: spelling)
         }
     }

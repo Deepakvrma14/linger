@@ -929,7 +929,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
 
     /// What has been saved is on screen at once, and whatever comes next about these rows is about what they are now. They are read again after that, unless someone has gone on to something else, and a result that isn't simply a table may not be.
     private func follow(_ all: [RowChange], _ stored: [[String: String?]], as spelling: Spelling?) {
-        if let w = writing { writing = Cell(line: w.line.after(all, stored, as: spelling), name: w.name) }
+        if let w = writing { writing = Cell(line: w.line.after(all, stored), name: w.name) }
         let now = Dictionary(zip(all, stored).map { ($0.id, $1) }, uniquingKeysWith: { $1 }); var new: [(at: GridPlace, value: String?)] = [], gone: Set<Int> = []
         each(all, as: spelling) { r, c, columns in if c.kind == .gone { gone.insert(r) } else { for k in columns where spelling == page.spelling || c.facts[k.name]?.isDated != true { if let v = now[c.id]?[k.name] { new.append((GridPlace(row: r, column: k.at), v)) } } } }
         guard !new.isEmpty || !gone.isEmpty else { return }
