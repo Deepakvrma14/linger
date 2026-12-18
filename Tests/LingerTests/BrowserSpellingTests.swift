@@ -148,6 +148,13 @@ extension Windows.BrowserTests {
         change(b, at(b, "3"), "at", "2026-12-18 18:00"); await run(r, b, "reset timezone"); let other = Task.detached { LivePostgres.psql(name, "begin; update task set name = 'x' where id = 3; select pg_sleep(0.8); commit") }; await r.pause(0.3); b.save(); await r.pause(0.2); #expect(b.isSaving)
         let typed = b.sql.replacingOccurrences(of: "18:00", with: "09:00"); b.sql = typed; _ = await other.value; await settled(r, b); #expect(time() == "12:30" && b.unsaved == 0 && b.sql == typed, "18:00 in Kolkata: \(time()), \(b.sql), \(said(b))"); b.run(); await settled(r, b); #expect(time() == "09:00", "\(time()), \(said(b))")
     }
+    /// The day is put right in the line, and then they go elsewhere. That can't be taken, and they are told so.
+    @Test(arguments: ["another table", "back"]) func aDayPutRightIsNotLeftBehindUnseen(how: String) async {
+        let name = own(Self.times), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
+        if how == "back" { await go(r, b, "users") }; await go(r, b, "task"); change(b, at(b, "3"), "due", "2026-04-03"); await run(r, b, "set datestyle to 'SQL, DMY'"); let old = b.sql, typed = old.replacingOccurrences(of: "2026-04-03", with: "05/06/2026"); b.sql = typed
+        if how == "back" { b.goBack() } else { await go(r, b, "users") }; await settled(r, b)
+        #expect(b.problem?.text == "What was written above the rows hasn’t been taken: dates are written differently there than in what waits." && b.history.first?.text == typed && b.waiting.map(\.sql) == [old], "\(said(b)), \(b.waiting.map(\.sql))")
+    }
     /// What has been put right next to something that has to be run is taken over. A date there has to be clear, too.
     @Test func aDayNextToSomethingElseIsNotAnotherDay() async {
         let name = own(Self.times), (r, b) = await open("dev", ["dev": name]); defer { r.end() }
@@ -165,6 +172,14 @@ extension Windows.BrowserTests {
         let server = LivePostgres.another(); defer { server.end() }; server.psql(Self.times); let r = Rig(); defer { r.end() }; Browser.readingTime = 0; r.home.write("config/databases.conf", "[own]\nhost = \(server.folder)\nuser = me\ndatabase = postgres\n")
         r.model.databases.refresh(); let b = r.model.databases.browse("own"); #expect(await r.wait { b.phase == .open }, "\(b.phase)"); await go(r, b, "task"); change(b, at(b, "3"), "due", "04/03/2026"); server.psql("alter system set datestyle = 'ISO, DMY'"); server.psql("select pg_reload_conf()"); await r.pause(0.5); await save(r, b)
         #expect(server.psql("select to_char(due, 'YYYY-MM-DD') from task where id = 3") == "2026-04-03", "the month came first where it was typed: \(said(b))")
+    }
+
+    /// The same in someone's own transaction. Afterwards, everything there is as it was just before.
+    @Test func whatIsSetAtTheServerDoesNotCountInATransactionEither() async {
+        let server = LivePostgres.another(); defer { server.end() }; server.psql(Self.times); let r = Rig(); defer { r.end() }; Browser.readingTime = 0; r.home.write("config/databases.conf", "[own]\nhost = \(server.folder)\nuser = me\ndatabase = postgres\n")
+        r.model.databases.refresh(); let b = r.model.databases.browse("own"); #expect(await r.wait { b.phase == .open }, "\(b.phase)"); await go(r, b, "task"); await run(r, b, "begin"); change(b, at(b, "3"), "due", "04/03/2026")
+        server.psql("alter system set datestyle = 'ISO, DMY'"); server.psql("select pg_reload_conf()"); await r.pause(0.5); await save(r, b); await run(r, b, "show datestyle"); let style = b.page.rows.first?.first ?? nil; await run(r, b, "commit")
+        #expect(server.psql("select to_char(due, 'YYYY-MM-DD') from task where id = 3") == "2026-04-03" && style == "ISO, DMY", "the month came first where it was typed, and the server says \(style ?? "?") afterwards: \(said(b))")
     }
 
     // MARK: All ways of writing

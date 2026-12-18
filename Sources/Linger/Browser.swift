@@ -515,12 +515,12 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     private func enter(_ p: Page, _ job: Job, isTyped: Bool = false) {
         onLeave()
         // Someone has gone on writing while this was on its way.
-        let isWriting = isDraft && sql != job.line
-        if !isWriting { leaveLine(); if !isTyped { onShow(job.start) } }
+        let isWriting = isDraft && sql != job.line, isTaken = isWriting || leaveLine()
+        if !isWriting, !isTyped { onShow(job.start) }
         // The same thing again is no step of its own.
         if page.sql != p.sql, !page.sql.isEmpty || !back.isEmpty { back.append(page); forward = []; if back.count > 30 { back.removeFirst() } } else { p.scroll = page.scroll; p.widths = page.widths }
         if page.look?.table == p.look?.table, p.look != nil { p.widths = page.widths; p.scroll.x = page.scroll.x; p.showsStructure = p.showsStructure || page.showsStructure && page.sql == p.sql }
-        shown(p, keepsLine: isWriting)
+        shown(p, keepsLine: isWriting); if !isTaken { sayUntaken() }
         if let look = p.look { model.databases.remember(name) { m in m.last = look; m.recent.removeAll { $0 == look.table }; m.recent.insert(look.table, at: 0); m.recent = Array(m.recent.prefix(12)) } }
     }
     private func shown(_ p: Page, keepsLine: Bool = false) {
@@ -533,14 +533,14 @@ struct BrowserMemory: Codable, Equatable, Sendable {
     func goForward() { guard let p = forward.popLast() else { return }; step(to: p) { back.append($0) } }
     private func step(to p: Page, _ leave: (Page) -> Void) {
         if isBusy, !isChanging { turn += 1; main?.stop(isAsked: false); isBusy = false; isSlow = false; changing = nil }
-        onLeave(); leaveLine(); leave(page); remark = nil; shown(p); onShow(Date()); hear()
+        onLeave(); let isTaken = leaveLine(); leave(page); remark = nil; shown(p); if !isTaken { sayUntaken() }; onShow(Date()); hear()
         if p.look != nil, p.readAt != changes { begin(isQuiet: true) { [self] (job: Job) async throws(Problem) in try await readAgain(p) } }
     }
     /// Rows can have changed since.
     func reload() {
         guard !page.isOnce else { return }
         let p = page
-        guard p.look != nil else { if !p.sql.isEmpty { leaveLine(); showLine(aboutChanges: false, isForced: true); perform(SQLText(p.sql).statements, isAgain: true) }; return }
+        guard p.look != nil else { if !p.sql.isEmpty { let isTaken = leaveLine(); showLine(aboutChanges: false, isForced: true); perform(SQLText(p.sql).statements, isAgain: true); if !isTaken { sayUntaken() } }; return }
         begin { [self] (job: Job) async throws(Problem) in if let t = p.table { known[t.id] = nil }; try await readAgain(p) }
     }
     /// The same rows, as they are now. A statement of someone's own is only run again when it was quick.
@@ -755,7 +755,9 @@ struct BrowserMemory: Codable, Equatable, Sendable {
         mark()
     }
     /// Something else is going to stand in the line. What has been written differently about what waits goes on waiting like that, and everything else can be found with ↑.
-    private func leaveLine() { leaveHistory(); if !(edited.map(take) ?? false) { keepDraft() } }
+    /// False when there is another date in it than in what waits, written differently by now. Then what waits is as it was, and that has to be said.
+    @discardableResult private func leaveLine() -> Bool { leaveHistory(); let all = edited; if let all, take(all) { return true }; keepDraft(); return all == nil }
+    private func sayUntaken() { problem = Problem(text: "What was written above the rows hasn’t been taken: dates are written differently there than in what waits.", hint: "What waits is as it was. Press ↑ to find what was written."); problemRange = nil }
     /// False when there is another date in it than in what waits, and those are written differently on screen by now.
     private func take(_ all: [RowChange]) -> Bool { guard list.takes(all, as: spelling) else { return false }; list.spell(as: spelling); list.take(all); return true }
     /// Someone has begun to write something else where what waits stood.
@@ -830,7 +832,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             problem = nil; problemRange = nil
             if q.isBack { return }
             // What has been put right in the line since then counts. Something else that has been begun there isn't about this, so it stays.
-            if isAboutChanges { leaveHistory(); if isAboutElse { isAboutChanges = false } else { leaveLine() } }
+            if isAboutChanges { leaveHistory(); if isAboutElse { isAboutChanges = false } else if !leaveLine() { sayUntaken() } }
             // The answer is about what was asked, and not about what someone did last.
             let gone = q.about.filter { $0.kind == .gone }
             if !q.news.isEmpty { list.yield(q.news) } else if !gone.isEmpty { list.spare(gone) } else if q.about.count == 1 { list.forget(q.about) } else { list.takeBackLast(of: Set(q.about.map(\.id))) }
@@ -1206,7 +1208,7 @@ struct BrowserMemory: Codable, Equatable, Sendable {
             if isPart { let isSaid = sql == job.line; list.forget(done.filter { Self.hasHit($0.command) }.compactMap(\.instead)); showLine(aboutChanges: true, isForced: isSaid); if isSaid { restAt = Date() } }
             guard isCurrent(job) || !done.isEmpty else { return }
             // Someone can have gone elsewhere meanwhile, or have written something new.
-            if isCurrent(job), page === from { if let result { enter(result, job, isTyped: true); Task { await decorate(result) } } else if !isAgain, line == text { if isRecalled { leaveLine() }; showLine(aboutChanges: isAboutChanges, isForced: true); if isAboutChanges { restAt = Date() } } }
+            if isCurrent(job), page === from { if let result { enter(result, job, isTyped: true); Task { await decorate(result) } } else if !isAgain, line == text { if isRecalled, !leaveLine() { sayUntaken() }; showLine(aboutChanges: isAboutChanges, isForced: true); if isAboutChanges { restAt = Date() } } }
             let words = ([Self.words(done)] + said).filter { !$0.isEmpty }.joined(separator: "  "); if !words.isEmpty { remark = Remark(text: words.prefix(1).uppercased() + words.dropFirst()) }
             if !done.isEmpty, let why = await refresh(done.map(\.s), job) { remark = Remark(text: (remark?.text ?? "Done") + ". The rows here couldn’t be loaded again: \(why)") }
         }

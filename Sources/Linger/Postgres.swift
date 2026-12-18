@@ -242,6 +242,8 @@ final class Postgres: @unchecked Sendable {
         if case .failure(let p) = begin(all.joined(separator: "; "), send: { $0.send($1, $2) }, rest: { read($0, limit: .max) { done.append($0) } }) { problem = p; problem?.position = nil }
         return (done, problem)
     }
+    /// How dates are written right now, as the server has it.
+    private static let settings = "select pg_catalog.current_setting('DateStyle'), pg_catalog.current_setting('IntervalStyle'), pg_catalog.current_setting('TimeZone')"
     private static let keep = "release savepoint linger_run", undo = "rollback to savepoint linger_run; release savepoint linger_run"
 
     /// Someone's own statement that only reads. The server makes sure of that: with anything else, 25006 comes back and nothing has happened.
@@ -309,11 +311,12 @@ final class Postgres: @unchecked Sendable {
         func several(_ n: Int) -> Problem { Problem(text: "This is about \(n) rows, not one.", code: Problem.several) }
 
         // All rows are looked at first, and held. What is done to one of them can take another one along, or change it, and that isn't someone else's work.
-        // What dates look like is said every time: it can have been set differently at the server, and this only hears of that with the next answer. Someone's own transaction stays as they know it.
-        let now = self.spelling, other = spelling.flatMap { isInside && $0 == now ? nil : $0 }, start = (isInside ? ["savepoint linger_run"] : ["begin", "set local lock_timeout = \(Int(patience * 1000))"]) + [other?.sql].compactMap(\.self), looked = all.indices.filter { all[$0].check != nil }
+        // What dates look like is said every time: it can have been set differently at the server, and this only hears of that with the next answer. In someone's own transaction, it is set back afterwards to what it was just before.
+        let isSetBack = isInside && spelling != nil, start = (isInside ? ["savepoint linger_run"] + (isSetBack ? [Self.settings] : []) : ["begin", "set local lock_timeout = \(Int(patience * 1000))"]) + [spelling?.sql].compactMap(\.self), looked = all.indices.filter { all[$0].check != nil }
         func isHeld(_ e: Edit) -> Bool { !e.hold.isEmpty && (!e.isDeletion || holds) }
         let checks = looked.map { i -> String in let e = all[i]; return e.check! + (isHeld(e) ? " " + e.hold : "") }, first = tell(start + checks + Self.counting + [Self.tally])
         hasBegun = !first.done.isEmpty || first.problem?.wasSent == true
+        let before = isSetBack ? first.done.dropFirst().first?.rows.first.map { Spelling(dates: $0[0] ?? "", intervals: $0[1] ?? "", zone: $0[2] ?? "") } ?? self.spelling ?? Spelling() : nil
         if let p = first.problem {
             let n = first.done.count - start.count, i = looked.indices.contains(n) ? looked[n] : nil
             if let i, all[i].isDeletion, isHeld(all[i]), p.code == "42501" { way.holds = false }
@@ -384,7 +387,7 @@ final class Postgres: @unchecked Sendable {
         // From here on there is no way back, so this is the last moment to stop.
         if state.withLockUnchecked({ $0.isStopped }) { _ = tell(isInside ? Self.undo : "rollback", isLast: true); return .failure(.stopped) }
         // Some rules are only checked here, and then nothing is kept. Someone's own transaction goes on as they have set it.
-        if case .failure(var p) = tell(isInside ? (other == nil ? "" : (now ?? Spelling()).sql + "; ") + Self.keep : "commit", isLast: true) { p.isUnknown = p.isLost && !isInside; return .failure(p) }
+        if case .failure(var p) = tell(isInside ? (before.map { $0.sql + "; " } ?? "") + Self.keep : "commit", isLast: true) { p.isUnknown = p.isLost && !isInside; return .failure(p) }
         return .success(done)
     }
 
