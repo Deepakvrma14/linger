@@ -109,7 +109,7 @@ function said(m) {
       $('#faceid-note').textContent = ''; show('faceid');
       break;
     case 'locked':
-      app.challenge = m.challenge; app.credential = m.credential; app.phase = 'locked';
+      app.challenge = m.challenge; app.credential = m.credential; app.phase = 'locked'; app.isIn = false;
       $('#locked-note').textContent = ''; show('locked');
       break;
     case 'unlocked':
@@ -117,7 +117,8 @@ function said(m) {
       app.pushKey = m.pushKey; app.isIn = true; app.apart = null; app.tries = 0; app.phase = 'in';
       status();
       send({ t: 'shown', is: document.visibilityState === 'visible' });
-      if (app.open) { show('terminal'); watch(); } else show('list');
+      // A notification may have asked for a terminal before Face ID.
+      if (app.open) openTerminal(app.open); else show('list');
       notifications();
       break;
     case 'state':
@@ -332,7 +333,7 @@ function makeTerminal() {
   term = new Terminal({
     fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace', fontSize: app.fontSize, lineHeight: 1.12, scrollback: 3000,
     disableStdin: true, cursorBlink: false, allowProposedApi: false, convertEol: false,
-    theme: app.state ? xtermTheme(app.state.theme) : undefined,
+    theme: app.state && app.state.theme ? xtermTheme(app.state.theme) : undefined,
   });
   fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
