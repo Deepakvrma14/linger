@@ -178,18 +178,20 @@ private final class Quiet: TerminalDelegate {
     }
 
     @Test func aSecondWatcherGetsItsOwnCopyAndWhatFollows() async {
-        let go = NSTemporaryDirectory() + "go-\(UUID().uuidString)"; defer { try? FileManager.default.removeItem(atPath: go) }
-        // Output that takes a while, in many small batches.
-        let v = view("while [ ! -e '\(go)' ]; do sleep 0.02; done; i=0; while [ $i -lt 2000 ]; do printf '\\033[3%dmline %d\\r\\n' $((i % 7)) $i; i=$((i+1)); [ $((i % 50)) -eq 0 ] && sleep 0.01; done; printf 'end'; sleep 5")
-        final class Got: @unchecked Sendable { let lock = NSLock(); var bytes: [[UInt8]] = [[], []]; var joined = false }
+        let go = NSTemporaryDirectory() + "go-\(UUID().uuidString)"; defer { try? FileManager.default.removeItem(atPath: go); try? FileManager.default.removeItem(atPath: go + "2") }
+        // Output that takes a while, in many small batches. Halfway, it waits until the second one is about to join.
+        let v = view("while [ ! -e '\(go)' ]; do sleep 0.02; done; i=0; while [ $i -lt 2000 ]; do [ $i -eq 1000 ] && while [ ! -e '\(go)2' ]; do sleep 0.02; done; printf '\\033[3%dmline %d\\r\\n' $((i % 7)) $i; i=$((i+1)); [ $((i % 50)) -eq 0 ] && sleep 0.01; done; printf 'end'; sleep 5")
+        final class Got: @unchecked Sendable { let lock = NSLock(); var bytes: [[UInt8]] = [[], []]; var joined = false, wasOver = false }
         let got = Got()
+        func has(_ bytes: [UInt8], _ text: String) -> Bool { String(decoding: bytes, as: UTF8.self).contains(text) }
         _ = v.mirror(scrollback: 1000) { bytes in got.lock.withLock { got.bytes[0] += bytes; if got.joined { got.bytes[1] += bytes } } }
         FileManager.default.createFile(atPath: go, contents: nil)
-        // The second one joins while the output pours in.
-        #expect(await wait { screen(v).contains { $0.hasPrefix("line 5") } })
-        v.copy(scrollback: 1000) { copy in got.lock.withLock { got.bytes[1] = copy; got.joined = true } }
-        #expect(!screen(v).contains { $0.hasPrefix("end") }, "joined in the middle")
-        #expect(await wait { screen(v).contains { $0.hasPrefix("end") } })
+        // The second one joins while the output pours in again, however busy this Mac is.
+        #expect(await wait(30) { got.lock.withLock { has(got.bytes[0], "line 999") } })
+        FileManager.default.createFile(atPath: go + "2", contents: nil)
+        v.copy(scrollback: 1000) { copy in got.lock.withLock { got.bytes[1] = copy; got.joined = true; got.wasOver = has(got.bytes[0], "end") } }
+        #expect(got.lock.withLock { got.joined && !got.wasOver }, "joined in the middle")
+        #expect(await wait(30) { screen(v).contains { $0.hasPrefix("end") } })
         let (cols, rows) = size(v), second = Terminal(delegate: Quietly(), options: TerminalOptions(cols: cols, rows: rows, scrollback: 1000))
         second.feed(byteArray: got.lock.withLock { got.bytes[1] })
         #expect(screen(second) == screen(v))

@@ -34,6 +34,8 @@ struct PhoneBook: Codable, Sendable {
     static let scrollback = 1000
     /// Tests listen on any free port, and leave Tailscale alone.
     static var port = PhoneServer.port, usesTailscale = true
+    /// The Mac's name for the phone, when it isn't Tailscale's: in tests.
+    static var name: String?
     /// The phone app's own files, when they aren't in the app.
     static var files: URL?
     /// Where it listens, once it does.
@@ -48,6 +50,8 @@ struct PhoneBook: Codable, Sendable {
         var challenge: String?
         var watching: String?, number: UInt32 = 0
         var cols = 0, rows = 0
+        /// The size of the last copy it got.
+        var size: TerminalDimensions?
         var sent: PhoneState?
         init(_ link: PhoneLink) { self.link = link }
     }
@@ -60,7 +64,9 @@ struct PhoneBook: Codable, Sendable {
     /// Face ID was used a moment ago, by phone: what the phone shows to come back, hashed, and when it was last there.
     private var unlocked: [String: (hash: String, last: Date)] = [:]
     private var pushed: [String: Question] = [:], pushedNews: [String: Date] = [:]
-    private var isSending = false
+    private var isSending = false, looksLater = false
+    /// Terminals whose size changed on the Mac, for a fresh copy once it has settled.
+    private var resized: Set<String> = []
     private var timer: Timer?
 
     init(model: Model, folders: Folders, files: URL) {
@@ -77,6 +83,8 @@ struct PhoneBook: Codable, Sendable {
     var isOn: Bool { model.settings.usesPhone }
     var phones: [PairedPhone] { book.phones.phones }
     func isConnected(_ phone: String) -> Bool { visitors.values.contains { $0.isIn && $0.phone == phone } }
+    /// The app is open on that phone right now, and in.
+    private func isInSight(_ phone: String) -> Bool { visitors.values.contains { $0.isIn && $0.isShown && $0.phone == phone } }
     func hasFaceID(_ phone: String) -> Bool { book.passkeys[phone] != nil }
     /// The address the phone opens, once Tailscale has said it.
     var address: String? { tailscale.name.map { "https://\($0)/" } }
@@ -95,7 +103,8 @@ struct PhoneBook: Codable, Sendable {
 
     func turn(on: Bool) {
         model.settings.usesPhone = on
-        if on { start() } else { stop(.removed) }
+        // Turned off, phones stay paired: they say so, and come back in once it is on again.
+        if on { start() } else { stop(.off) }
         onChange()
     }
 
@@ -103,9 +112,11 @@ struct PhoneBook: Codable, Sendable {
     func stop(_ why: ToPhone.Bye) {
         for v in visitors.values { leave(v); v.link.close(why) }
         visitors = [:]
+        // The way in closes before the door: nobody else can stand in for Linger behind the phone's address.
+        tailscale.isServing = false
+        tailscale.stop()
         server?.stop(); server = nil; port = nil
         timer?.invalidate(); timer = nil
-        tailscale.stop()
         awake.isWanted = false
         updateOnPhone()
     }
@@ -114,15 +125,27 @@ struct PhoneBook: Codable, Sendable {
     func goodbye(_ why: ToPhone.Bye) { for v in visitors.values where v.isIn { v.link.send(.bye(why)) } }
 
     private func listen() {
-        let server = PhoneServer(files: files, onLink: { [weak self] link in self?.visitors[link.id] = Visitor(link) },
-                                 onMessage: { [weak self] link, said in self?.heard(said, from: link) },
+        // Only links that came through the server of now count. One from an earlier one is closed.
+        let server = PhoneServer(files: files, onLink: { [weak self] link in
+                                    guard let self, link.isFrom(self.server) else { link.close(); return }
+                                    visitors[link.id] = Visitor(link) },
+                                 onMessage: { [weak self] link, said in guard let self, link.isFrom(self.server) else { return }; heard(said, from: link) },
                                  onClose: { [weak self] link in self?.gone(link) })
-        server.host = tailscale.name
+        server.host = Self.name ?? tailscale.name
         self.server = server
+        problem = nil
         Task { [weak self] in
-            do { let port = try await server.start(port: Self.port); self?.port = port; self?.onChange() } catch {
+            do {
+                let port = try await server.start(port: Self.port)
                 guard let self, self.server === server else { return }
-                self.server = nil; self.problem = "Another program uses the port Linger needs for your iPhone (\(PhoneServer.port))."; self.onChange()
+                self.port = port
+                // Only now does the phone's address lead here.
+                tailscale.isServing = true
+                onChange()
+            } catch {
+                guard let self, self.server === server else { return }
+                self.server = nil; tailscale.isServing = false
+                problem = "Another program uses the port Linger needs for your iPhone (\(PhoneServer.port))."; onChange()
             }
         }
     }
@@ -130,13 +153,17 @@ struct PhoneBook: Codable, Sendable {
     /// In plain words, for the panel.
     private(set) var problem: String?
 
-    private func tailscaleChanged() { server?.host = tailscale.name; onChange() }
+    private func tailscaleChanged() { server?.host = Self.name ?? tailscale.name; onChange() }
 
     // MARK: Pairing, on the Mac
 
     /// A new code, for the panel to show.
     func newCode() { code = PairingCode(now: Date()); onChange() }
     func forgetCode() { code = nil; onChange() }
+    /// A code nobody used is renewed when it gets old. One that was used, or tried wrongly too often, waits for New Code on the Mac.
+    func renewCode(now: Date) {
+        if let c = code, !c.isSpent, now.timeIntervalSince(c.made) >= PairingCode.lifetime { code = PairingCode(now: now); onChange() }
+    }
 
     func remove(_ phone: String) {
         for v in visitors.values where v.phone == phone { leave(v); v.link.close(.removed); visitors[v.link.id] = nil }
@@ -151,8 +178,9 @@ struct PhoneBook: Codable, Sendable {
     // MARK: What a phone says
 
     private func heard(_ said: FromPhone, from link: PhoneLink) {
-        guard let v = visitors[link.id], !link.isOver else { return }
-        if v.isIn, let phone = v.phone { unlocked[phone]?.last = Date() }
+        guard let v = visitors[link.id], v.link === link, !link.isOver else { return }
+        // Face ID lasts a few minutes after the app was last in sight.
+        if v.isIn, v.isShown, let phone = v.phone { unlocked[phone]?.last = Date() }
         switch said {
         case .pair(let typed, let name): pair(v, typed, name)
         case .hello(let phone, let key, let token): hello(v, phone, key, token)
@@ -172,7 +200,11 @@ struct PhoneBook: Codable, Sendable {
                 letIn(v)
             } catch { link.send(.refused("That wasn’t the Face ID this Mac knows. Try again.")) }
         default:
-            guard v.isIn else { return }
+            guard v.isIn else {
+                // Someone who hasn't even said which phone they are has nothing else to say.
+                if v.phone == nil { link.close() }
+                return
+            }
             act(said, v)
         }
     }
@@ -198,7 +230,7 @@ struct PhoneBook: Codable, Sendable {
         guard book.phones.phone(phone, key: key) != nil else { v.link.close(.removed); return }
         v.phone = phone
         book.phones.seen(phone, at: Date())
-        if let token, let u = unlocked[phone], same(Array(Self.hash(token).utf8), Array(u.hash.utf8)), isConnected(phone) || Date().timeIntervalSince(u.last) < Self.unlockLasts {
+        if let token, let u = unlocked[phone], same(Array(Self.hash(token).utf8), Array(u.hash.utf8)), isInSight(phone) || Date().timeIntervalSince(u.last) < Self.unlockLasts {
             letIn(v, token: token)
         } else if let passkey = book.passkeys[phone] {
             v.challenge = randomText(32); v.link.send(.locked(challenge: v.challenge!, credential: passkey.credential))
@@ -244,6 +276,7 @@ struct PhoneBook: Codable, Sendable {
                 guard model.machineNames.contains(machine) || model.workspace.terminals.contains(where: { $0.place == .machine(machine) }) else { v.link.send(.refused("There’s no machine called \(machine) in your SSH settings.")); return }
                 id = model.open(.machine(machine), sshArguments: model.workspace.terminals.first { $0.place == .machine(machine) }?.sshArguments ?? [], select: false)
             } else { id = model.open(.mac, select: false) }
+            sendState(to: v)
             v.link.send(.opened(id: id))
         case .close(let id, let force):
             guard let t = model.record(id), !model.isQuick(id) else { return }
@@ -271,9 +304,11 @@ struct PhoneBook: Codable, Sendable {
     }
 
     private func gone(_ link: PhoneLink) {
-        guard let v = visitors.removeValue(forKey: link.id) else { return }
+        guard let v = visitors[link.id], v.link === link else { return }
+        visitors[link.id] = nil
         leave(v)
-        if v.isIn, let phone = v.phone { unlocked[phone]?.last = Date() }
+        // Out of sight before it went: the time it went out of sight counts.
+        if v.isIn, v.isShown, let phone = v.phone { unlocked[phone]?.last = Date() }
         update()
     }
 
@@ -287,7 +322,7 @@ struct PhoneBook: Codable, Sendable {
             let fanout = Fanout(); fanouts[id] = fanout
             _ = c.view.mirror(scrollback: 0) { bytes in fanout.send(bytes) }
         }
-        pin(id, to: v)
+        if Date().timeIntervalSince(c.usedOnMac) < Self.macInUse, pinnedFor[id] == nil { copy(id, for: v) } else { pin(id, to: v) }
         updateOnPhone()
     }
 
@@ -309,19 +344,38 @@ struct PhoneBook: Codable, Sendable {
     }
 
     private func copyAgain(_ id: String) {
+        for v in visitors.values where v.watching == id { copy(id, for: v) }
+    }
+
+    /// A fresh copy for one phone, at the size the terminal has now.
+    private func copy(_ id: String, for v: Visitor) {
         guard let c = model.controllers[id], let fanout = fanouts[id] else { return }
         let size = c.view.terminalDimensions
-        for v in visitors.values where v.watching == id {
-            nextNumber &+= 1
-            let number = nextNumber, link = v.link, isPhoneSize = size.cols == v.cols && size.rows == v.rows
-            v.number = number
-            c.view.copy(scrollback: Self.scrollback) { replay in
-                link.send(.watching(id: id, number: Int(number), cols: size.cols, rows: size.rows, isPhoneSize: isPhoneSize))
-                link.sendScreen(number, replay)
-                fanout.set(link, number)
-            }
+        nextNumber &+= 1
+        let number = nextNumber, link = v.link, isPhoneSize = size.cols == v.cols && size.rows == v.rows
+        v.number = number; v.size = size
+        c.view.copy(scrollback: Self.scrollback) { replay in
+            link.send(.watching(id: id, number: Int(number), cols: size.cols, rows: size.rows, isPhoneSize: isPhoneSize))
+            link.sendScreen(number, replay)
+            fanout.set(link, number)
         }
     }
+
+    /// The terminal got another size on the Mac: a window was resized, split, or the text size changed. Phones that show it at the Mac's size get a fresh copy once it has settled.
+    func sizeChanged(_ id: String) {
+        guard fanouts[id] != nil, pinnedFor[id] == nil, !resized.contains(id) else { return }
+        resized.insert(id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self else { return }
+            resized.remove(id)
+            guard let c = model.controllers[id], pinnedFor[id] == nil else { return }
+            let size = c.view.terminalDimensions
+            for v in visitors.values where v.watching == id && v.size != size { copy(id, for: v) }
+        }
+    }
+
+    /// Typing or clicking on the Mac this recently means someone is using it there: a phone that only looks doesn't take its size.
+    static let macInUse: TimeInterval = 60
 
     private func leave(_ v: Visitor) {
         guard let id = v.watching else { return }
@@ -356,7 +410,7 @@ struct PhoneBook: Codable, Sendable {
 
     /// After every change in the model.
     func changed() {
-        guard !visitors.isEmpty || !book.subscriptions.isEmpty, !isSending else { return }
+        guard isOn, !visitors.isEmpty || !book.subscriptions.isEmpty, !isSending else { return }
         isSending = true
         // Many changes at once go as one.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
@@ -376,7 +430,7 @@ struct PhoneBook: Codable, Sendable {
         changed()
         for v in visitors.values where v.isIn { v.link.send(.tick) }
         // A code only gets old by itself. One used up by wrong tries waits for someone at the Mac.
-        if let c = code, Date().timeIntervalSince(c.made) >= PairingCode.lifetime { code = PairingCode(now: Date()); onChange() }
+        renewCode(now: Date())
     }
 
     func state() -> PhoneState {
@@ -442,7 +496,11 @@ struct PhoneBook: Codable, Sendable {
                 notify(title: news.who, body: news.what.prefix(1).uppercased() + news.what.dropFirst(), about: t.id)
             }
         }
-        if later { DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.lookForNews() } }
+        // One look later, however often the list changed meanwhile.
+        if later, !looksLater {
+            looksLater = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.looksLater = false; self?.lookForNews() }
+        }
     }
 
     private func notify(title: String, body: String, about id: String) {

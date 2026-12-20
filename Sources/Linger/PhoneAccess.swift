@@ -13,9 +13,14 @@ import LingerCore
     private(set) var signInAddress: String?
     var onChange: () -> Void = {}
     let folder: URL
+    /// The small program that runs the daemon. When Linger is gone, even after a crash, it takes the route away and stops the daemon.
     private var daemon: Process?, signingIn: Process?
     private var timer: Timer?
     private var isChecking = false
+    /// Counts starts and stops: an answer that arrives after a stop changes nothing.
+    private var generation = 0
+    /// Linger listens: only then does the phone's address lead to it.
+    var isServing = false { didSet { if isServing != oldValue, timer != nil { check() } } }
 
     init(folder: URL) { self.folder = folder }
 
@@ -26,16 +31,31 @@ import LingerCore
     func start() {
         guard timer == nil else { return }
         guard Self.find("tailscale") != nil, Self.find("tailscaled") != nil else { set(.missing); return }
+        generation += 1
         check()
         timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }
     }
 
-    /// Only what Linger started itself is stopped.
+    /// The route goes at once, also from a daemon Linger didn't start. The daemon goes if Linger started it.
     func stop() {
+        guard timer != nil || daemon != nil else { return }
+        generation += 1
         timer?.invalidate(); timer = nil
         signingIn?.terminate(); signingIn = nil
+        if FileManager.default.fileExists(atPath: socket) { Self.runNow(["--socket=" + socket, "serve", "reset"]) }
         daemon?.terminate(); daemon = nil
         set(.off)
+    }
+
+    /// For a stop, which may be Linger quitting: waits, but never long.
+    private static func runNow(_ arguments: [String]) {
+        guard let program = find("tailscale") else { return }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: program); p.arguments = arguments
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return }
+        let end = Date().addingTimeInterval(2)
+        while p.isRunning, Date() < end { usleep(20_000) }
+        if p.isRunning { p.terminate() }
     }
 
     /// Opens Tailscale's sign-in page in the browser.
@@ -51,7 +71,7 @@ import LingerCore
         Task { [weak self] in
             for _ in 0..<20 {
                 try? await Task.sleep(for: .milliseconds(500))
-                guard let self else { return }
+                guard let self, timer != nil else { return }
                 await self.checkNow()
                 if let address = self.signInAddress, let url = URL(string: address) { NSWorkspace.shared.open(url); return }
             }
@@ -65,9 +85,11 @@ import LingerCore
     private func check() { Task { await checkNow() } }
 
     private func checkNow() async {
-        guard !isChecking else { return }
+        guard !isChecking, timer != nil else { return }
         isChecking = true; defer { isChecking = false }
+        let g = generation
         let (output, status) = await run(["status", "--json"])
+        guard g == generation else { return }
         guard status == 0, let o = try? JSONSerialization.jsonObject(with: output) as? [String: Any] else {
             if daemon == nil || daemon?.isRunning == false { startDaemon() }
             set(.starting); return
@@ -84,25 +106,42 @@ import LingerCore
         }
     }
 
-    /// The phone's https address leads to Linger, and only to Linger.
+    /// The phone's https address leads to Linger, and only to Linger, and only while it listens.
     private func ensureServe() async {
+        let g = generation
         let (output, status) = await run(["serve", "status", "--json"])
+        guard g == generation, status == 0 else { return }
         let target = "http://127.0.0.1:\(PhoneServer.port)"
-        if status == 0, let o = try? JSONSerialization.jsonObject(with: output) as? [String: Any], let web = o["Web"] as? [String: Any],
-           web.values.contains(where: { (($0 as? [String: Any])?["Handlers"] as? [String: Any])?["/"].flatMap { ($0 as? [String: Any])?["Proxy"] as? String } == target }) { return }
-        _ = await run(["serve", "--bg", "--https=443", target])
+        let o = (try? JSONSerialization.jsonObject(with: output) as? [String: Any]) ?? [:]
+        let routes = ((o["Web"] as? [String: Any]) ?? [:]).values.flatMap { (($0 as? [String: Any])?["Handlers"] as? [String: Any] ?? [:]).values.compactMap { ($0 as? [String: Any])?["Proxy"] as? String } }
+        if isServing {
+            if routes != [target] || o["TCP"] == nil { if !routes.isEmpty { _ = await run(["serve", "reset"]) }; guard g == generation, isServing else { return }; _ = await run(["serve", "--bg", "--https=443", target]) }
+        } else if !o.isEmpty {
+            _ = await run(["serve", "reset"])
+        }
     }
 
     private func startDaemon() {
-        guard let program = Self.find("tailscaled") else { set(.missing); return }
+        guard let program = Self.find("tailscaled"), let tailscale = Self.find("tailscale") else { set(.missing); return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let p = Process(); p.executableURL = URL(fileURLWithPath: program)
-        p.arguments = ["--tun=userspace-networking", "--statedir=" + folder.path, "--socket=" + socket, "--no-logs-no-support"]
         let log = folder.appendingPathComponent("tailscaled.log")
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        p.standardOutput = try? FileHandle(forWritingTo: log); p.standardError = p.standardOutput
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", Self.keeper, "linger-tailscale", program, tailscale, folder.path, socket, log.path, String(getpid())]
+        p.standardInput = FileHandle.nullDevice; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         do { try p.run(); daemon = p } catch { set(.missing) }
     }
+
+    /// Runs the daemon for as long as Linger runs. Stopped, or once Linger is gone, it takes the phone's route away first, so that
+    /// nobody else can answer in Linger's place, and stops the daemon. It ends too when the daemon ends, so that Linger can start a new one.
+    static let keeper = """
+    "$1" --tun=userspace-networking --statedir="$3" --socket="$4" --no-logs-no-support >>"$5" 2>&1 </dev/null &
+    d=$!
+    over() { "$2" --socket="$4" serve reset >/dev/null 2>&1; kill "$d" 2>/dev/null; wait "$d" 2>/dev/null; exit 0; }
+    trap over TERM INT HUP
+    while kill -0 "$6" 2>/dev/null && kill -0 "$d" 2>/dev/null; do sleep 1; done
+    over
+    """
 
     private func run(_ arguments: [String], then: @escaping @MainActor (Data, Int32) -> Void) { Task { let (o, s) = await run(arguments); then(o, s) } }
 

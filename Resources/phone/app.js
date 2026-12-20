@@ -20,7 +20,7 @@ const app = {
   phase: 'connecting',      // connecting, pair, faceid, locked, in
   apart: null,              // why the Mac can't be used right now
   state: kept.read('state'), lastSync: kept.read('lastSync'),
-  open: null, number: 0, isPhoneSize: true, cols: 0, rows: 0,
+  open: null, openAsked: 0, number: 0, isPhoneSize: true, cols: 0, rows: 0,
   challenge: null, credential: null, pushKey: null,
   fontSize: kept.read('fontSize') || 11,
 };
@@ -53,6 +53,7 @@ function status() {
   else if (!navigator.onLine) words = 'Your iPhone is offline. Nothing can reach your Mac until it’s back online.';
   else if (app.apart === 'sleep') words = `Your Mac went to sleep${app.lastSync ? ' at ' + time(app.lastSync) : ''}. It can’t be used until it’s awake.`;
   else if (app.apart === 'quit') words = `Linger was closed on your Mac${app.lastSync ? ' at ' + time(app.lastSync) : ''}. Open it there to go on.`;
+  else if (app.apart === 'off') words = 'Phone access was turned off on your Mac. Turn it on there, in Linger › iPhone…';
   else if (app.apart === 'away') words = 'Can’t reach your Mac. It’s offline, asleep, or Linger is closed.' + (app.lastSync ? ` Last in sync at ${time(app.lastSync)}.` : '');
   else words = 'Connecting to your Mac…';
   for (const el of document.querySelectorAll('.status .words')) el.textContent = words;
@@ -76,7 +77,12 @@ function connect() {
   socket.onclose = () => { if (app.socket === socket) { app.socket = null; lost(); } };
 }
 
-function send(message) { if (app.socket && app.socket.readyState === 1) app.socket.send(JSON.stringify(message)); }
+/** True when it went. */
+function send(message) {
+  if (!app.socket || app.socket.readyState !== 1) return false;
+  app.socket.send(JSON.stringify(message));
+  return true;
+}
 
 function hello() {
   const me = kept.read('phone');
@@ -143,7 +149,11 @@ function said(m) {
         app.state = null; app.open = null; app.phase = 'pair'; app.isIn = false;
         const n = $('#pair-note'); n.textContent = 'This iPhone was removed on your Mac. Pair it again with a new code.'; n.className = 'note';
         show('pair');
-      } else { app.apart = m.why; app.isIn = false; status(); }
+      } else {
+        // The connection is done with: once the Mac is back, a new one starts and Face ID is asked if it has been a while.
+        app.apart = m.why; app.isIn = false; status();
+        if (app.socket) app.socket.close();
+      }
       break;
   }
 }
@@ -290,6 +300,8 @@ function render() {
   $('#empty').hidden = s.items.length > 0;
   if (app.open) {
     const item = s.items.find(i => i.id === app.open);
+    // A list from before the terminal was asked for may not know it yet.
+    if (!item && app.lastSync < app.openAsked) return;
     if (!item) { closeTerminal(); toast('That terminal was closed.'); return; }
     $('#t-name').textContent = item.name;
     $('#t-name').style.color = item.isCareful ? 'var(--error)' : '';
@@ -344,7 +356,8 @@ function makeTerminal() {
 }
 
 function openTerminal(id) {
-  app.open = id; app.number = 0;
+  app.open = id; app.number = 0; app.openAsked = Date.now();
+  $('#t-name').textContent = '';
   // Shown first: the terminal measures its letters on screen.
   show('terminal');
   makeTerminal();
@@ -443,10 +456,13 @@ const keys = { esc: '\x1b', tab: '\t', stab: '\x1b[Z', up: 'A', down: 'B', right
 /** What is in the field goes first, as it is. */
 function flush(withReturn) {
   const text = words.value;
+  // Kept in the field until it can go.
+  if (!app.isIn || !app.socket || app.socket.readyState !== 1) { if (text || withReturn) toast('Not sent: your Mac isn’t connected right now.'); return false; }
   words.value = ''; grow();
-  if (!text) { if (withReturn) send({ t: 'keys', text: '\r' }); return; }
+  if (!text) { if (withReturn) send({ t: 'keys', text: '\r' }); return true; }
   if (text.includes('\n')) { send({ t: 'paste', text }); if (withReturn) send({ t: 'keys', text: '\r' }); }
   else send({ t: 'keys', text: withReturn ? text + '\r' : text });
+  return true;
 }
 
 function grow() { words.style.height = 'auto'; words.style.height = Math.min(words.scrollHeight + 2, 140) + 'px'; }
@@ -463,7 +479,7 @@ for (const b of document.querySelectorAll('#keys button')) {
   b.addEventListener('click', () => {
     const name = b.dataset.key;
     if (name === 'enter') { flush(true); return; }
-    flush(false);
+    if (!flush(false)) return;
     let sequence = keys[name];
     if (sequence.length === 1 && 'ABCD'.includes(sequence)) sequence = (term && term.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + sequence;
     send({ t: 'keys', text: sequence });
@@ -500,7 +516,7 @@ setInterval(() => {
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
-  navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) { if (app.isIn) openTerminal(e.data.open); else app.open = e.data.open; } });
+  navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) { if (app.isIn) openTerminal(e.data.open); else { app.open = e.data.open; app.openAsked = Date.now(); } } });
 }
 
 // For tests on the Mac: what the Mac would say, said directly.
@@ -510,7 +526,7 @@ window.linger = { said, screen, app };
 
 layout();
 const wanted = new URLSearchParams(location.search).get('open');
-if (wanted) app.open = wanted;
+if (wanted) { app.open = wanted; app.openAsked = Date.now(); }
 if (!isApp && !location.search.includes('safari')) show('install');
 else {
   if (!kept.read('phone')) show('pair');

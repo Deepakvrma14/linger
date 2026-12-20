@@ -14,6 +14,10 @@ public struct PairingCode: Sendable {
         made = now
     }
 
+    /// Used, or tried wrongly too often: only a new one helps.
+    public var isSpent: Bool { isUsed || wrong >= Self.tries }
+    public var wasUsed: Bool { isUsed }
+
     public func isGood(now: Date) -> Bool { !isUsed && wrong < Self.tries && now.timeIntervalSince(made) < Self.lifetime && now >= made.addingTimeInterval(-5) }
 
     /// Spaces and dashes in what was typed don't count. A right code is used up by being right.

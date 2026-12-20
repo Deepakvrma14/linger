@@ -23,6 +23,8 @@ import SwiftTerm
     private(set) var connection: Connection?
     /// Someone has typed here since the connection was made.
     var wasUsed = false
+    /// The last key press or click in this terminal on the Mac.
+    var usedOnMac = Date.distantPast
     /// What this terminal was opened for. Typed as soon as the shell is ready for it.
     var whenReady: [String] = []
     /// There while a picture or a file is on its way to the machine.
@@ -215,7 +217,7 @@ import SwiftTerm
 
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) { take(.title(title)) }
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) { model.phone?.sizeChanged(id) }
     func gotFocus() { model.gotFocus(id); screenChanged() }
     func lostFocus() { model.suggestions.hide() }
     func screenChanged() { if view.notifyUpdateChanges { model.suggestions.screenChanged(self) } }

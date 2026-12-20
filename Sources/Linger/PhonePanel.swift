@@ -85,7 +85,7 @@ struct PhonePanel: View {
                         Text("Good for ten minutes, for one iPhone.").font(.system(size: 12)).foregroundStyle(theme.muted.color).padding(.leading, 26)
                     } else {
                         HStack(spacing: 10) {
-                            Text(hub.code == nil ? "No code right now." : "This code has been used.").font(.system(size: 13)).foregroundStyle(theme.muted.color)
+                            Text(hub.code == nil ? "No code right now." : hub.code?.wasUsed == true ? "This code has been used." : "This code was typed wrongly too often.").font(.system(size: 13)).foregroundStyle(theme.muted.color)
                             Button("New Code") { hub.newCode() }.buttonStyle(WordButton())
                         }.padding(.leading, 26)
                     }

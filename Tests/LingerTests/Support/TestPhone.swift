@@ -10,7 +10,7 @@ final class TestPhone: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer: [UInt8] = [], isUpgraded = false
     private(set) var status = 0
-    private var heard: [[String: Any]] = []
+    private var heard: [[String: Any]] = [], said: [[String: Any]] = []
     private var screens: [UInt32: [UInt8]] = [:]
     private(set) var isClosed = false
 
@@ -75,6 +75,9 @@ final class TestPhone: @unchecked Sendable {
 
     /// Everything said so far, of that kind, without taking it out.
     func all(_ kind: String) -> [[String: Any]] { lock.withLock { heard.filter { $0["t"] as? String == kind } } }
+    /// Everything the Mac said, in order, also what was taken out.
+    func everything() -> [[String: Any]] { lock.withLock { said } }
+    var closed: Bool { lock.withLock { isClosed } }
     func screen(_ number: UInt32) -> [UInt8] { lock.withLock { screens[number] ?? [] } }
 
     private func receive() {
@@ -103,11 +106,33 @@ final class TestPhone: @unchecked Sendable {
             let payload = Array(buffer[start..<start + length])
             buffer.removeFirst(start + length)
             switch opcode {
-            case 1: if let o = try? JSONSerialization.jsonObject(with: Data(payload)) as? [String: Any] { heard.append(o) }
+            case 1: if let o = try? JSONSerialization.jsonObject(with: Data(payload)) as? [String: Any] { heard.append(o); said.append(o) }
             case 2: let n = UInt32(payload[0]) << 24 | UInt32(payload[1]) << 16 | UInt32(payload[2]) << 8 | UInt32(payload[3]); screens[n, default: []] += payload.dropFirst(4)
             case 8: isClosed = true
             default: break
             }
         }
     }
+}
+
+/// Someone who opens a connection and only says half a request.
+final class HalfOpen: @unchecked Sendable {
+    private let connection: NWConnection
+    private let lock = NSLock()
+    private var isClosed = false
+    var closed: Bool { lock.withLock { isClosed } }
+
+    init(port: UInt16) {
+        connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        connection.start(queue: .global())
+        connection.send(content: Data("GET /live HTTP/1.1\r\nHost: \(TestPhone.host)\r\n".utf8), completion: .idempotent)
+        receive()
+    }
+    private func receive() {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [self] _, _, isDone, error in
+            if isDone || error != nil { lock.withLock { isClosed = true }; return }
+            receive()
+        }
+    }
+    func end() { connection.cancel() }
 }

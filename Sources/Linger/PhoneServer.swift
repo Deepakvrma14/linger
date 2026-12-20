@@ -15,7 +15,13 @@ final class PhoneServer: @unchecked Sendable {
     private var listener: NWListener?
     private let lock = NSLock()
     private var allowedHost: String?
-    private var nextID = 0
+    /// Every connection that is open, so that none outlasts the server.
+    private var exchanges: [ObjectIdentifier: Exchange] = [:]
+    private var isStopped = false
+    /// More at once are turned away: the phone needs two or three.
+    static let mostConnections = 16
+    /// A connection that hasn't become a live one is closed after this long without a word.
+    nonisolated(unsafe) static var quietest: TimeInterval = 15
 
     let onLink: @MainActor @Sendable (PhoneLink) -> Void
     let onMessage: @MainActor @Sendable (PhoneLink, FromPhone) -> Void
@@ -31,7 +37,7 @@ final class PhoneServer: @unchecked Sendable {
         self.served = served
     }
 
-    /// The name the phone uses for this Mac, such as linger.tail1234.ts.net. Until it is known, any name under ts.net.
+    /// The name the phone uses for this Mac, such as linger.tail1234.ts.net. Until it is known, nobody gets in.
     var host: String? {
         get { lock.withLock { allowedHost } }
         set { lock.withLock { allowedHost = newValue?.lowercased() } }
@@ -45,7 +51,14 @@ final class PhoneServer: @unchecked Sendable {
         let listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in
             guard let self else { connection.cancel(); return }
-            Exchange(connection, server: self).start()
+            let exchange = Exchange(connection, server: self)
+            let isWelcome = lock.withLock { () -> Bool in
+                guard !isStopped, exchanges.count < Self.mostConnections else { return false }
+                exchanges[ObjectIdentifier(exchange)] = exchange
+                return true
+            }
+            guard isWelcome else { connection.cancel(); return }
+            exchange.start()
         }
         self.listener = listener
         return try await withCheckedThrowingContinuation { (done: CheckedContinuation<UInt16, any Error>) in
@@ -62,14 +75,24 @@ final class PhoneServer: @unchecked Sendable {
         }
     }
 
-    func stop() { listener?.cancel(); listener = nil }
+    /// Nothing that came through this server goes on: connections that aren't live yet end now, live ones are closed.
+    func stop() {
+        listener?.cancel(); listener = nil
+        let all = lock.withLock { () -> [Exchange] in isStopped = true; defer { exchanges = [:] }; return Array(exchanges.values) }
+        for exchange in all { exchange.end() }
+    }
 
-    fileprivate func newID() -> Int { lock.withLock { nextID += 1; return nextID } }
+    fileprivate func ended(_ exchange: Exchange) { lock.withLock { exchanges[ObjectIdentifier(exchange)] = nil } }
+
+    /// Numbers for links, never the same twice in this process, whichever server gives them.
+    private static let ids = NSLock()
+    nonisolated(unsafe) private static var lastID = 0
+    fileprivate static func newID() -> Int { ids.withLock { lastID += 1; return lastID } }
 
     fileprivate func isAllowed(host: String) -> Bool {
         let name = String(host.lowercased().split(separator: ":").first ?? "")
-        if let allowed = self.host { return name == allowed }
-        return name.hasSuffix(".ts.net") && name.count > 7
+        guard let allowed = self.host else { return false }
+        return name == allowed
     }
 
     fileprivate func file(_ path: String) -> (data: Data, type: String)? {
@@ -112,24 +135,39 @@ private final class Exchange: @unchecked Sendable {
     let connection: NWConnection
     let server: PhoneServer
     private var buffer: [UInt8] = []
+    /// Only touched on the server's queue.
     private var link: PhoneLink?
+    private var lastHeard = Date()
+    private var quiet: DispatchSourceTimer?
 
     init(_ connection: NWConnection, server: PhoneServer) { self.connection = connection; self.server = server }
 
     func start() {
         connection.stateUpdateHandler = { [self] state in
             switch state {
-            case .failed, .cancelled: link?.ended()
+            case .failed, .cancelled: link?.ended(); quiet?.cancel(); server.ended(self)
             default: break
             }
         }
         connection.start(queue: server.queue)
+        // Someone who only holds a connection open, or sends half a request, is shown the door.
+        let timer = DispatchSource.makeTimerSource(queue: server.queue)
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler { [weak self] in
+            guard let self, link == nil, Date().timeIntervalSince(lastHeard) > PhoneServer.quietest else { return }
+            connection.cancel()
+        }
+        timer.resume(); quiet = timer
         receive()
     }
+
+    /// The server stops: a live connection is closed properly, any other one ends now.
+    func end() { server.queue.async { [self] in if let link { link.close() } else { connection.cancel() } } }
 
     private func receive() {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [self] data, _, isComplete, error in
             if let data, !data.isEmpty {
+                lastHeard = Date()
                 if let link { link.heard(Array(data)) } else { buffer += data; answer() }
             }
             if isComplete || error != nil { if let link { link.ended() } else { connection.cancel() }; return }
@@ -163,7 +201,8 @@ private final class Exchange: @unchecked Sendable {
         guard head["upgrade"]?.lowercased() == "websocket", head["connection"]?.lowercased().contains("upgrade") == true,
               head["sec-websocket-version"] == "13", let key = head["sec-websocket-key"], Data(base64Encoded: key)?.count == 16 else { refuse(400); return }
         guard head["origin"]?.lowercased() == "https://" + host.lowercased() else { refuse(403); return }
-        let link = PhoneLink(id: server.newID(), host: String(host.lowercased().split(separator: ":").first ?? ""), connection: connection, server: server)
+        let link = PhoneLink(id: PhoneServer.newID(), host: String(host.lowercased().split(separator: ":").first ?? ""), connection: connection, server: server)
+        quiet?.cancel(); quiet = nil
         self.link = link
         send(HTTPHead.answer(101, ["Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Accept": LingerCore.WebSocket.accept(key: key)]), close: false)
         let leftover = buffer; buffer = []
@@ -193,7 +232,8 @@ final class PhoneLink: @unchecked Sendable {
     private var waiting: [UInt8] = []
     private var screen: (number: UInt32, bytes: [UInt8])?
     private var isFlushing = false, inFlight = 0
-    private(set) var isOver = false
+    private var over = false, isClosing = false
+    var isOver: Bool { lock.withLock { over } }
     private var lastHeard = Date()
     private var pinger: DispatchSourceTimer?
 
@@ -221,7 +261,7 @@ final class PhoneLink: @unchecked Sendable {
     func sendScreen(_ number: UInt32, _ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
         let isFull = lock.withLock { () -> Bool in
-            guard !isOver else { return false }
+            guard !over else { return false }
             if let s = screen, s.number == number { screen!.bytes += bytes } else {
                 if let s = screen { waiting += LingerCore.WebSocket.frame(.binary(PhoneFrame.encode(number: s.number, s.bytes))) }
                 screen = (number, bytes)
@@ -232,7 +272,12 @@ final class PhoneLink: @unchecked Sendable {
         flushSoon()
     }
 
+    /// Whether this link came through that server.
+    func isFrom(_ other: PhoneServer?) -> Bool { other === server }
+
     func close(_ bye: ToPhone.Bye? = nil) {
+        let first = lock.withLock { () -> Bool in defer { isClosing = true }; return !isClosing && !over }
+        guard first else { return }
         if let bye { send(.bye(bye)) }
         queue(LingerCore.WebSocket.frame(.close(code: 1000)))
         server.queue.asyncAfter(deadline: .now() + 0.3) { [self] in connection.cancel(); ended() }
@@ -240,7 +285,7 @@ final class PhoneLink: @unchecked Sendable {
 
     private func queue(_ frame: [UInt8]) {
         let isFull = lock.withLock { () -> Bool in
-            guard !isOver else { return false }
+            guard !over else { return false }
             if let s = screen { waiting += LingerCore.WebSocket.frame(.binary(PhoneFrame.encode(number: s.number, s.bytes))); screen = nil }
             waiting += frame
             return waiting.count + inFlight > Self.most
@@ -292,7 +337,7 @@ final class PhoneLink: @unchecked Sendable {
 
     /// Once, whichever way the connection ends.
     fileprivate func ended() {
-        let first = lock.withLock { () -> Bool in defer { isOver = true }; return !isOver }
+        let first = lock.withLock { () -> Bool in defer { over = true }; return !over }
         guard first else { return }
         pinger?.cancel()
         connection.cancel()

@@ -152,7 +152,8 @@ public struct PhoneState: Equatable, Sendable, Encodable {
 
 /// What the Mac says to a phone.
 public enum ToPhone: Equatable, Sendable {
-    public enum Bye: String, Sendable, Encodable { case sleep, quit, removed }
+    /// `off`: phone access was turned off on the Mac. The phone stays paired.
+    public enum Bye: String, Sendable, Encodable { case sleep, quit, removed, off }
     /// After pairing: what the phone shows from now on, to be known, and the challenge for making a passkey.
     case welcome(phone: String, key: String, challenge: String)
     /// Face ID first, with this passkey, over this challenge.
