@@ -20,13 +20,21 @@ import Testing
             (#"{"t":"answer","id":"a","question":"Proceed?","choice":1}"#, .answer(id: "a", question: "Proceed?", choice: 1)),
             (#"{"t":"fit"}"#, .fit),
             (#"{"t":"seen","id":"a"}"#, .seen(id: "a")),
+            (#"{"t":"paste","text":"two\nlines"}"#, .paste("two\nlines")),
+            (#"{"t":"shown","is":false}"#, .shown(false)),
+            (#"{"t":"unlock","credential":"c","authenticator":"YQ","client":"Yw","signature":"cw"}"#, .unlock(credential: "c", authenticator: Data("a".utf8), client: Data("c".utf8), signature: Data("s".utf8))),
+            (#"{"t":"passkey","credential":"c","publicKey":"cA","authenticator":"YQ","client":"Yw"}"#, .passkey(credential: "c", publicKey: Data("p".utf8), authenticator: Data("a".utf8), client: Data("c".utf8))),
+            (#"{"t":"noPasskey"}"#, .noPasskey),
+            (#"{"t":"push","endpoint":"https://web.push.apple.com/x","p256dh":"k","auth":"a"}"#, .push(WebPush.Subscription(endpoint: "https://web.push.apple.com/x", p256dh: "k", auth: "a"))),
         ]
         for (text, expected) in said { #expect(FromPhone.read(text) == expected, "\(text)") }
     }
 
     @Test func nonsenseFromAPhoneIsRefused() {
         for text in [#"{"t":"fly"}"#, #"{"t":"watch","id":"a"}"#, #"{"t":"watch","id":7,"cols":1,"rows":1}"#, #"{"t":"keys"}"#, #"["keys"]"#, "keys", "",
-                     #"{"t":"answer","id":"a","question":"Q","choice":"1"}"#, #"{"t":"close","id":"a","force":"yes"}"#, #"{"t":"open","machine":""}"#] {
+                     #"{"t":"answer","id":"a","question":"Q","choice":"1"}"#, #"{"t":"close","id":"a","force":"yes"}"#, #"{"t":"open","machine":""}"#,
+                     #"{"t":"shown","is":"no"}"#, #"{"t":"unlock","credential":"c","authenticator":"%%","client":"Yw","signature":"cw"}"#,
+                     #"{"t":"push","endpoint":"http://web.push.apple.com/x","p256dh":"k","auth":"a"}"#, #"{"t":"push","endpoint":"https://127.0.0.1/x","p256dh":"k","auth":"a"}"#] {
             #expect(FromPhone.read(text) == nil, "\(text)")
         }
         let tooMuch = String(repeating: "x", count: FromPhone.mostKeys + 1)
@@ -52,7 +60,10 @@ import Testing
         #expect(((s["theme"] as? [String: Any])?["ansi"] as? [String])?.count == 16)
         #expect(try object(.watching(id: "a", number: 3, cols: 44, rows: 30, isPhoneSize: true))["number"] as? Int == 3)
         #expect(try object(.closeAsks(id: "a", why: "Something is still running there."))["why"] as? String == "Something is still running there.")
-        #expect(try object(.welcome(phone: "p", key: "k"))["key"] as? String == "k")
+        #expect(try object(.welcome(phone: "p", key: "k", challenge: "c"))["key"] as? String == "k")
+        #expect(try object(.locked(challenge: "c", credential: "id"))["credential"] as? String == "id")
+        #expect(try object(.unlocked(token: "u", pushKey: "pk"))["pushKey"] as? String == "pk")
+        #expect(try object(.opened(id: "n"))["id"] as? String == "n")
         #expect(try object(.refused("That code isn’t right."))["t"] as? String == "refused")
         #expect(try object(.bye(.sleep))["why"] as? String == "sleep")
     }

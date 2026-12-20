@@ -111,5 +111,8 @@ extension TerminalView {
     /// `tap` runs where the program's output is read, under the terminal's lock: it must only hand the bytes on, and never touch the terminal.
     /// The view's own changes that aren't output, a new size or emptied history, aren't in it: ask again after them.
     public func mirror(scrollback: Int, tap: (@Sendable ([UInt8]) -> Void)?) -> [UInt8] { renderOwner.mirror(scrollback: scrollback, tap: tap) }
+
+    /// Another copy, for one more watcher while the tap goes on. `then` runs under the lock as well, so no batch of output falls between the copy and what the tap hands on next.
+    public func copy(scrollback: Int, then: ([UInt8]) -> Void) { withTerminal { then($0.replay(scrollback: scrollback)) } }
 }
 #endif

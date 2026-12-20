@@ -23,6 +23,18 @@ public enum FromPhone: Equatable, Sendable {
     case close(id: String, force: Bool)
     /// One of the plain answers to a question a chat is asking, chosen by its place in the list.
     case answer(id: String, question: String, choice: Int)
+    /// Words from the phone's own field, all at once, the way a paste arrives.
+    case paste(String)
+    /// The app is on the phone's screen, or not any more. Notifications are only for when it isn't.
+    case shown(Bool)
+    /// Face ID was used, and the phone's passkey signed the challenge.
+    case unlock(credential: String, authenticator: Data, client: Data, signature: Data)
+    /// Right after pairing: the passkey the phone has just made.
+    case passkey(credential: String, publicKey: Data, authenticator: Data, client: Data)
+    /// Right after pairing: this phone goes without Face ID.
+    case noPasskey
+    /// Where notifications for this phone go: Apple's push service.
+    case push(WebPush.Subscription)
 
     /// More than anyone pastes at once.
     public static let mostKeys = 256 * 1024
@@ -41,6 +53,7 @@ public enum FromPhone: Equatable, Sendable {
             guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
             return n.boolValue
         }
+        func bytes(_ key: String) -> Data? { string(key, limit: 16 * 1024).flatMap { Data(base64URL: $0) } }
         func size() -> (Int, Int)? {
             guard let c = number("cols"), let r = number("rows") else { return nil }
             return (min(max(c, columns.lowerBound), columns.upperBound), min(max(r, rows.lowerBound), rows.upperBound))
@@ -65,6 +78,21 @@ public enum FromPhone: Equatable, Sendable {
         case "answer":
             guard let id = string("id", limit: 64), let question = o["question"] as? String, question.utf8.count <= 4096, let choice = number("choice"), choice >= 0 else { return nil }
             return .answer(id: id, question: question, choice: choice)
+        case "paste": guard let text = string("text", limit: mostKeys) else { return nil }; return .paste(text)
+        case "shown": guard let n = o["is"] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }; return .shown(n.boolValue)
+        case "unlock":
+            guard let credential = string("credential", limit: 1024), let a = bytes("authenticator"), let c = bytes("client"), let s = bytes("signature") else { return nil }
+            return .unlock(credential: credential, authenticator: a, client: c, signature: s)
+        case "passkey":
+            guard let credential = string("credential", limit: 1024), let key = bytes("publicKey"), let a = bytes("authenticator"), let c = bytes("client") else { return nil }
+            return .passkey(credential: credential, publicKey: key, authenticator: a, client: c)
+        case "noPasskey": return .noPasskey
+        case "push":
+            // Only ever to Apple, never to anything else a page could name.
+            guard let endpoint = string("endpoint", limit: 2048), let url = URL(string: endpoint), url.scheme == "https", url.user == nil, url.port == nil,
+                  let host = url.host?.lowercased(), host == "push.apple.com" || host.hasSuffix(".push.apple.com"),
+                  let key = string("p256dh", limit: 256), let auth = string("auth", limit: 256) else { return nil }
+            return .push(WebPush.Subscription(endpoint: endpoint, p256dh: key, auth: auth))
         default: return nil
         }
     }
@@ -125,8 +153,14 @@ public struct PhoneState: Equatable, Sendable, Encodable {
 /// What the Mac says to a phone.
 public enum ToPhone: Equatable, Sendable {
     public enum Bye: String, Sendable, Encodable { case sleep, quit, removed }
-    /// After pairing: what the phone shows from now on, to be known.
-    case welcome(phone: String, key: String)
+    /// After pairing: what the phone shows from now on, to be known, and the challenge for making a passkey.
+    case welcome(phone: String, key: String, challenge: String)
+    /// Face ID first, with this passkey, over this challenge.
+    case locked(challenge: String, credential: String)
+    /// In. `token` lets the phone back in without Face ID for a few minutes, `pushKey` is what notifications are signed with.
+    case unlocked(token: String, pushKey: String)
+    /// The terminal opened from the phone.
+    case opened(id: String)
     case state(PhoneState)
     /// What follows in pieces of screen with this number belongs to this terminal. `isPhoneSize`: false while the Mac has taken its size back.
     case watching(id: String, number: Int, cols: Int, rows: Int, isPhoneSize: Bool)
@@ -140,7 +174,10 @@ public enum ToPhone: Equatable, Sendable {
     public var text: String {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data: Data? = switch self {
-        case .welcome(let phone, let key): try? encoder.encode(["t": "welcome", "phone": phone, "key": key])
+        case .welcome(let phone, let key, let challenge): try? encoder.encode(["t": "welcome", "phone": phone, "key": key, "challenge": challenge])
+        case .locked(let challenge, let credential): try? encoder.encode(["t": "locked", "challenge": challenge, "credential": credential])
+        case .unlocked(let token, let pushKey): try? encoder.encode(["t": "unlocked", "token": token, "pushKey": pushKey])
+        case .opened(let id): try? encoder.encode(["t": "opened", "id": id])
         case .state(let state): try? encoder.encode(Tagged(t: "state", body: state))
         case .watching(let id, let number, let cols, let rows, let isPhoneSize): try? encoder.encode(Watching(id: id, number: number, cols: cols, rows: rows, isPhoneSize: isPhoneSize))
         case .closeAsks(let id, let why): try? encoder.encode(["t": "closeAsks", "id": id, "why": why])
