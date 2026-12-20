@@ -1,0 +1,14 @@
+name: An idea
+description: Something Linger could do, or do better.
+body:
+  - type: textarea
+    id: moment
+    attributes:
+      label: The moment
+      description: What were you doing when you missed it? A real moment helps more than a feature name.
+    validations:
+      required: true
+  - type: textarea
+    id: wish
+    attributes:
+      label: What would help

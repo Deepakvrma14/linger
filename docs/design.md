@@ -1,14 +1,15 @@
 # Linger: design
 
-Approved by its user in chat on 17 December 2026 ("just start working on that terminal and make it extremely thoughtfully designed, just as per my use case"). This file records what was agreed and the choices left to the builder.
+Why Linger is the way it is, and how each part works.
 
 ## Why
 
-One person keeps about 14 terminals open on a MacBook. Half run AI chats that write code, some are SSH sessions to a fleet of 23 machines, the rest run dev servers and git. Three things hurt:
+Developers who work with coding agents keep many terminals open: several Claude Code chats writing code at the same
+time, SSH sessions to their servers, dev servers and git. Three things hurt:
 
-1. They can't tell which terminal is which, or which chat is waiting for an answer.
+1. You can't tell which terminal is which, or which chat is waiting for an answer.
 2. When the Mac goes offline, SSH drops and the work on the machine stops.
-3. The alternatives were tried and disliked: Warp for clutter and AI features, Ghostty for lag and for "many things I didn't even understand".
+3. Other terminals either add clutter and their own AI features, or lag, or come with many settings to learn.
 
 **Promise:** nothing you start gets lost, and you never hunt for the terminal that needs you.
 
@@ -24,9 +25,9 @@ One person keeps about 14 terminals open on a MacBook. Half run AI chats that wr
 - At least as quick as Apple's Terminal. Easy on the eyes for long hours.
 - The same terminals and chats on your iPhone, from anywhere, in step with the Mac.
 
-**Not goals:** AI features, accounts, sync through a cloud, plug-ins, Windows or Linux apps, publishing.
+**Not goals:** AI features of its own, accounts, sync through a cloud, plug-ins, Windows or Linux apps.
 
-**Would make it a failure:** settings files one has to learn, jargon in the interface, visible lag, losing a session, touching the person's own dotfiles, sending anything anywhere but to their own iPhone, and that only when they ask for it.
+**Would make it a failure:** settings files one has to learn, jargon in the interface, visible lag, losing a session, touching your own dotfiles, sending anything anywhere but to your own iPhone, and that only when you ask for it.
 
 ## Approaches considered
 

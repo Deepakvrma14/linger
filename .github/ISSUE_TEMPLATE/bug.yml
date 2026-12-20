@@ -1,0 +1,40 @@
+name: Something doesn't work
+description: Linger does something wrong, or nothing at all.
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. Open a terminal on a machine
+        2. Start a chat
+        3. …
+  - type: input
+    id: linger
+    attributes:
+      label: Linger version
+      description: Linger › About Linger
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS
+      placeholder: MacBook Air M4, macOS 26.4
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: iPhone and iOS, if it's about the phone
+      placeholder: iPhone 17 Pro, iOS 27.2
+  - type: markdown
+    attributes:
+      value: Please leave out passwords, database addresses and the names of your servers.
