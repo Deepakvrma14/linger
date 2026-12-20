@@ -155,7 +155,7 @@ else can. Its personal plan is free.
 2. On the Mac, install it with [Homebrew](https://brew.sh): `brew install tailscale`. There is nothing to start:
    Linger runs its own copy while phone access is on, and asks you to sign in with the same account as on the phone.
 3. In [Tailscale's admin console](https://login.tailscale.com/admin/dns), under **DNS**, turn on **MagicDNS** and
-   **HTTPS Certificates**.
+   **HTTPS Certificates**. If one is missing, Linger's iPhone page says which, with a button that leads there.
 4. Under **Access controls**, let your devices reach the Mac on port 443 only, as described
    [below](#keep-the-rest-of-the-mac-closed).
 

@@ -11,6 +11,8 @@ import LingerCore
     /// This Mac's name for the phone, such as linger.tail1234.ts.net.
     private(set) var name: String?
     private(set) var signInAddress: String?
+    /// What the tailnet still lacks for the phone, while Tailscale runs. Until it has it, the phone's address isn't set up.
+    private(set) var gap: TailnetGap?
     var onChange: () -> Void = {}
     let folder: URL
     /// The small program that runs the daemon. When Linger is gone, even after a crash, it takes the route away and stops the daemon.
@@ -44,6 +46,7 @@ import LingerCore
         signingIn?.terminate(); signingIn = nil
         if FileManager.default.fileExists(atPath: socket) { Self.runNow(["--socket=" + socket, "serve", "reset"]) }
         daemon?.terminate(); daemon = nil
+        gap = nil
         set(.off)
     }
 
@@ -99,7 +102,12 @@ import LingerCore
         if dns != name, dns?.isEmpty == false { name = dns; onChange() }
         signInAddress = (o["AuthURL"] as? String).flatMap { $0.hasPrefix("https://") ? $0 : nil }
         switch o["BackendState"] as? String {
-        case "Running": set(.running); await ensureServe()
+        case "Running":
+            set(.running)
+            let found = TailnetGap.find(inStatus: o)
+            if found != gap { gap = found; onChange() }
+            // Without it, setting up the address would only wait for someone to turn it on.
+            if found == nil { await ensureServe() }
         case "NeedsLogin", "NeedsMachineAuth": set(.needsSignIn)
         case "Stopped": set(.stopped)
         default: set(.starting)

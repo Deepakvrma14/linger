@@ -21,7 +21,7 @@ struct PhonePanel: View {
                     Button("Turn On") { hub.turn(on: true); hub.newCode() }.buttonStyle(WordButton(weight: .strong))
                 } else {
                     connection
-                    if let address = hub.address, hub.tailscale.state == .running { steps(address) }
+                    if let address = hub.address, hub.tailscale.state == .running, hub.tailscale.gap == nil { steps(address) }
                     phones
                     Text("While this is on and the Mac is charging, it doesn't go to sleep by itself, so that your iPhone can reach it. The screen still turns off, and closing the lid still puts it to sleep.")
                         .font(.system(size: 12)).foregroundStyle(theme.muted.color).fixedSize(horizontal: false, vertical: true)
@@ -47,6 +47,8 @@ struct PhonePanel: View {
             switch hub.tailscale.state {
             case .needsSignIn: Button("Sign In…") { hub.tailscale.signIn() }.buttonStyle(WordButton(weight: .strong))
             case .stopped: Button("Connect") { hub.tailscale.connect() }.buttonStyle(WordButton(weight: .strong))
+            case .running where hub.problem == nil && hub.tailscale.gap != nil:
+                Button("Open Tailscale…") { NSWorkspace.shared.open(TailnetGap.page) }.buttonStyle(WordButton(weight: .strong))
             default: EmptyView()
             }
         }
@@ -55,7 +57,7 @@ struct PhonePanel: View {
     private var dotColor: Color {
         if hub.problem != nil { return theme.error.color }
         switch hub.tailscale.state {
-        case .running: return theme.done.color
+        case .running: return hub.tailscale.gap == nil ? theme.done.color : theme.error.color
         case .missing, .needsSignIn, .stopped: return theme.error.color
         default: return theme.muted.color
         }
@@ -64,11 +66,13 @@ struct PhonePanel: View {
     private var connectionWords: String {
         if let problem = hub.problem { return problem }
         switch hub.tailscale.state {
-        case .running: return "Ready. Your iPhone reaches this Mac at \(hub.tailscale.name ?? "its Tailscale address")."
+        case .running:
+            if let gap = hub.tailscale.gap { return gap.words }
+            return "Ready. Your iPhone reaches this Mac at \(hub.tailscale.name ?? "its Tailscale address")."
         case .starting, .off: return "Starting Tailscale…"
         case .needsSignIn: return "Tailscale needs you to sign in again on this Mac."
         case .stopped: return "Tailscale is switched off on this Mac."
-        case .missing: return "Tailscale isn't installed on this Mac. In Terminal: brew install tailscale"
+        case .missing: return "Tailscale isn't installed on this Mac. In a terminal: brew install tailscale"
         }
     }
 
