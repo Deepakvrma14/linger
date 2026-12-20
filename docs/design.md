@@ -22,10 +22,11 @@ One person keeps about 14 terminals open on a MacBook. Half run AI chats that wr
 - Autocomplete for everyday commands, local and on machines.
 - Past chats and Postgres databases one click away.
 - At least as quick as Apple's Terminal. Easy on the eyes for long hours.
+- The same terminals and chats on your iPhone, from anywhere, in step with the Mac.
 
-**Not goals:** AI features, accounts, sync, plug-ins, Windows or Linux apps, publishing.
+**Not goals:** AI features, accounts, sync through a cloud, plug-ins, Windows or Linux apps, publishing.
 
-**Would make it a failure:** settings files one has to learn, jargon in the interface, visible lag, losing a session, touching the person's own dotfiles, sending anything anywhere.
+**Would make it a failure:** settings files one has to learn, jargon in the interface, visible lag, losing a session, touching the person's own dotfiles, sending anything anywhere but to their own iPhone, and that only when they ask for it.
 
 ## Approaches considered
 
@@ -128,6 +129,22 @@ Linger talks to the server through Postgres' own library, the one that comes wit
 
 **Also:** lined-up messages sent when the chat is done or the machine is back; `localhost` links on a machine opened here through a tunnel; files and screenshots dropped on a machine terminal or pasted into it are uploaded and their path pasted, also with ⌃V in a chat, which could only ever find the machine's own empty clipboard (what is typed while they are on their way waits behind them, for three seconds at most); search through everything seen in the last 30 days (stored only here, readable only by you, can be switched off).
 
+## On the iPhone
+
+The phone shows what the Mac shows, at the same time: the list, what each terminal is doing, the questions chats are asking. It can open a terminal on the Mac or on a machine, close one (asking first when something would stop), answer a question, and show any terminal and type into it. It is not a second copy: everything happens on the Mac, and the phone only looks and sends keys.
+
+**How the phone gets here.** Tailscale connects the Mac and the phone directly, from any network, and only the person's own devices are in it. Linger runs Tailscale in a folder of its own (`~/Library/Application Support/Linger/Tailscale`) while phone access is on, in userspace mode, so it needs no system extension and no password. Tailscale's `serve` gives the Mac an https address that leads to Linger and to nothing else; Linger itself listens on this Mac only (127.0.0.1:47319). The tailnet's access rule should allow only port 443 to the Mac, since userspace mode would forward any port to it.
+
+**The app on the phone** is a web page served by Linger and put on the Home Screen: full screen, its own icon, notifications, and it updates itself with Linger. Nothing to install from a store, no Apple ID, nothing that runs out. It keeps itself on the phone, so that it opens even when the Mac can't be reached and says why: the phone is offline, the Mac went to sleep, Linger was closed, or the Mac can't be reached, with the time it was last in sync. Until the Mac is back, the last list is shown dimmed and nothing can be done.
+
+**Getting in.** A six-digit code shown on the Mac (good for ten minutes, for one phone, five tries) pairs a phone. It then gets a random key, of which the Mac keeps only a hash. After that, Face ID: a passkey the phone made, of which the Mac keeps the public half, signs a fresh challenge each time the app is opened. A few minutes after leaving, it asks again. Only the page from the Mac's own address may connect, so that a website in the Mac's browser can't. Removing a phone on the Mac ends its access at once.
+
+**A terminal on the phone** borrows the phone's size while the phone shows it, so that full-screen programs like a chat fit. Whoever types gets the size: typing or clicking on the Mac takes it back, typing on the phone takes it to the phone again. The phone's display is xterm.js; it gets an exact copy of the screen and then every byte of output, in order. Typing happens in a field below the terminal, with a row of keys for esc, tab, the arrows and the usual control keys.
+
+**Notifications** come when a chat needs you or something has finished, but only while nobody is at the Mac and the app isn't open on the phone. They go through Apple's push service, sealed so that Apple can't read them (RFC 8291), signed with the Mac's own key (RFC 8292).
+
+**Staying awake.** While phone access is on, a phone is paired and the Mac is charging, it doesn't go to sleep by itself. The screen still turns off, and closing the lid still puts it to sleep. Before it sleeps, the phone is told.
+
 ## Looks
 
 System font for the interface (13 pt names, 11 pt details), SF Mono 13 pt with slightly open lines in terminals. Window, sidebar and terminal share one theme.
@@ -143,4 +160,4 @@ More: Moss (green-grey), Ink (neutral, low glare), Sand (paper-like light). Can 
 
 ## Constraints
 
-macOS 14 or later, Apple silicon and Intel. Built with Apple's Command Line Tools only, offline. Ad-hoc signed. No accounts, no network use except the SSH and database connections the person opens. Text from programs is untrusted: cleaned before it is shown outside the terminal. Programs may put text on the clipboard but never read it.
+macOS 14 or later, Apple silicon and Intel. Built with Apple's Command Line Tools only, offline. Ad-hoc signed. No accounts, no network use except the SSH and database connections the person opens, and, while phone access is on, Tailscale between this Mac and the person's own devices and Apple's push service for notifications that Apple can't read. Text from programs is untrusted: cleaned before it is shown outside the terminal. Programs may put text on the clipboard but never read it.

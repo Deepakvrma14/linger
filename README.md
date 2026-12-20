@@ -78,16 +78,38 @@ If a server has several databases, the menu above the tables leads from one to t
 They are kept in one file, `~/.config/linger/databases.conf`, which you can also edit yourself. It needs `psql` on this
 Mac (`brew install libpq`).
 
+## On your iPhone
+
+Your terminals and chats on your iPhone, wherever you are, in step with the Mac: see what each one is doing, answer
+what a chat asks, open a terminal on the Mac or on a machine, close one, and type into any of them.
+
+It needs Tailscale on both, signed in to the same account (free for personal use): the App Store app on the iPhone, and
+`brew install tailscale` on the Mac. Linger runs Tailscale on the Mac by itself while phone access is on.
+
+1. In Linger, choose **Linger > iPhone…** and turn it on.
+2. Point the iPhone's camera at the code there and open the link in Safari.
+3. Tap Share, then **Add to Home Screen**, and open Linger from there.
+4. Type the six-digit code shown on the Mac, then choose Face ID.
+5. Allow notifications, to hear when a chat needs you.
+
+The line at the top of the phone says whether it is in sync with the Mac, or why not. While a phone is paired and the
+Mac is charging, the Mac doesn't go to sleep by itself; closing the lid still puts it to sleep. **Remove** on the
+Mac's iPhone page ends a phone's access at once.
+
+If the phone says the server can't be found: in Tailscale's admin page, under DNS, turn on *Override DNS servers*
+(some Wi-Fi networks make the iPhone ask other servers first). The tailnet's access rule should allow only
+`tcp:443` to the Mac.
+
 ## What it keeps
 
 | Where | What |
 |---|---|
 | `~/.linger` | The running terminals and the connections to machines |
-| `~/Library/Application Support/Linger` | The list of terminals, settings, commands for the suggestions, SQL you ran, what commands printed (30 days), pasted pictures (30 days) |
+| `~/Library/Application Support/Linger` | The list of terminals, settings, commands for the suggestions, SQL you ran, what commands printed (30 days), pasted pictures (30 days), the iPhones that may come in (`phones.json`) and Tailscale's own files |
 | `~/.config/linger/databases.conf` | Your databases |
 
-Only you can read these files, and nothing is sent anywhere. Lines that look like they hold a password are left out, and
-so is everything a database answers.
+Only you can read these files, and nothing is sent anywhere, except to your own iPhone while phone access is on.
+Lines that look like they hold a password are left out, and so is everything a database answers.
 
 ## Building it
 
