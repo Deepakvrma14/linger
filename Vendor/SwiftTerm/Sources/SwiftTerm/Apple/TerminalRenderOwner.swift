@@ -267,12 +267,25 @@ final class TerminalRenderOwner: Sendable {
         return try renderState.withLock(body)
     }
 
+    /// Linger: gets every batch right after it is parsed, under the terminal lock. See `mirror(scrollback:tap:)`.
+    private let mirrorTap = Locked<(@Sendable ([UInt8]) -> Void)?>(nil)
+
+    /// Linger: bytes that draw the terminal again, and from then on every batch, in order and without a gap, because both happen under the terminal lock.
+    func mirror(scrollback: Int, tap: (@Sendable ([UInt8]) -> Void)?) -> [UInt8] {
+        guard let terminal = currentSession()?.terminal else { mirrorTap.withLock { $0 = tap }; return [] }
+        return terminal.terminalLock.withLock {
+            mirrorTap.withLock { $0 = tap }
+            return tap == nil ? [] : terminal.replay(scrollback: scrollback)
+        }
+    }
+
     /// Feeds one parser batch while this owner retains all mutable terminal
     /// services. The caller can wake the frame driver before and after this
     /// transaction without retaining a view.
     func feed (bytes: ArraySlice<UInt8>) -> Bool? {
         feedTransaction { terminal in
             terminal.feed(buffer: bytes)
+            if let tap = mirrorTap.withLock({ $0 }) { tap(Array(bytes)) }
         }
     }
 
@@ -281,6 +294,11 @@ final class TerminalRenderOwner: Sendable {
     func feed(borrowedBytes: Span<UInt8>) -> Bool? {
         feedTransaction { terminal in
             terminal.feedBorrowed(borrowedBytes)
+            if let tap = mirrorTap.withLock({ $0 }) {
+                var copy = [UInt8](); copy.reserveCapacity(borrowedBytes.count)
+                for i in borrowedBytes.indices { copy.append(borrowedBytes[i]) }
+                tap(copy)
+            }
         }
     }
 
@@ -288,6 +306,7 @@ final class TerminalRenderOwner: Sendable {
     func feed (text: String) -> Bool? {
         feedTransaction { terminal in
             terminal.feed(text: text)
+            if let tap = mirrorTap.withLock({ $0 }) { tap(Array(text.utf8)) }
         }
     }
 

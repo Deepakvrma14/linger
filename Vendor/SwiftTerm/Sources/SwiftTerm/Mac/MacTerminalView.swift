@@ -345,6 +345,10 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     /// Owns the mutable snapshot and renderer state. The view exchanges only
     /// checked-Sendable frame values with it.
     nonisolated let renderOwner = TerminalRenderOwner()
+    /// Linger: a size someone else has borrowed, whatever the view's own. Nil gives the view its own size back.
+    public var pinnedSize: TerminalDimensions? = nil {
+        didSet { if pinnedSize != oldValue, cellDimension != nil { processSizeChange(newSize: frame.size) } }
+    }
 
     var cursorColorIsDefault = true
     var cursorTextColorIsDefault = true

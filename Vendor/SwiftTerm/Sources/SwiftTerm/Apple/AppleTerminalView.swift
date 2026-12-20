@@ -2222,12 +2222,28 @@ extension TerminalView {
     /// starts another animation. Measured on the resize-under-flood case:
     /// main-thread stall p99 went from 16–28 ms to 133–205 ms. MacTerminal is
     /// the host in question and the pattern is entirely ordinary.
+    /// Linger: a size someone else has borrowed wins over the view's own.
+    private var pinnedCols: Int? {
+#if os(macOS)
+        pinnedSize?.cols
+#else
+        nil
+#endif
+    }
+    private var pinnedRows: Int? {
+#if os(macOS)
+        pinnedSize?.rows
+#else
+        nil
+#endif
+    }
+
     func queueSizeChange (newSize: CGSize) {
         if newSize.width == 0 && newSize.height == 0 {
             return
         }
-        let newRows = Int (newSize.height / cellDimension.height)
-        let newCols = Int (getEffectiveWidth (size: newSize) / cellDimension.width)
+        let newRows = pinnedRows ?? Int (newSize.height / cellDimension.height)
+        let newCols = pinnedCols ?? Int (getEffectiveWidth (size: newSize) / cellDimension.width)
 
         renderOwner.mailbox.queueSize(cols: newCols, rows: newRows)
         frameDriver?.markDirty()
@@ -2244,8 +2260,8 @@ extension TerminalView {
         if newSize.width == 0 && newSize.height == 0 {
             return false
         }
-        let newRows = Int (newSize.height / cellDimension.height)
-        let newCols = Int (getEffectiveWidth (size: newSize) / cellDimension.width)
+        let newRows = pinnedRows ?? Int (newSize.height / cellDimension.height)
+        let newCols = pinnedCols ?? Int (getEffectiveWidth (size: newSize) / cellDimension.width)
         let cellPixels = currentCellPixelSize()
         // Counts queued before this, by a font change or a live resize, were
         // measured on an older frame. A caller that wants a frame to apply
