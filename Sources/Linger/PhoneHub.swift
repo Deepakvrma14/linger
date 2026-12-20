@@ -29,7 +29,7 @@ struct PhoneBook: Codable, Sendable {
     let tailscale: Tailscale
     private let files: URL
     /// How long Face ID on the phone lasts after the app was last used.
-    static let unlockLasts: TimeInterval = 300
+    static var unlockLasts: TimeInterval = 300
     /// The terminal on the phone shows this much of what came before.
     static let scrollback = 1000
     /// Tests listen on any free port, and leave Tailscale alone.
@@ -43,6 +43,8 @@ struct PhoneBook: Codable, Sendable {
         let link: PhoneLink
         var phone: String?
         var isIn = false, isNew = false, isShown = true
+        /// When the app on the phone went out of sight.
+        var hiddenSince: Date?
         var challenge: String?
         var watching: String?, number: UInt32 = 0
         var cols = 0, rows = 0
@@ -253,7 +255,17 @@ struct PhoneBook: Codable, Sendable {
             }
             if !model.answer(q.quick[choice], to: q, in: id) { v.link.send(.refused("That question has changed in the meantime.")) }
         case .push(let subscription): if let phone = v.phone { book.subscriptions[phone] = subscription; save() }
-        case .shown(let isShown): v.isShown = isShown; updateOnPhone()
+        case .shown(let isShown):
+            if isShown, let since = v.hiddenSince, Date().timeIntervalSince(since) >= Self.unlockLasts, let phone = v.phone, let passkey = book.passkeys[phone] {
+                // Away for long enough, even if the connection lasted: Face ID again, as when the app is opened.
+                leave(v)
+                v.isIn = false; v.isShown = true; v.hiddenSince = nil; v.sent = nil
+                unlocked[phone] = nil
+                v.challenge = randomText(32); v.link.send(.locked(challenge: v.challenge!, credential: passkey.credential))
+                update(); return
+            }
+            v.hiddenSince = isShown ? nil : v.hiddenSince ?? Date()
+            v.isShown = isShown; updateOnPhone()
         case .pair, .hello, .passkey, .noPasskey, .unlock: break
         }
     }

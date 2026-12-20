@@ -122,6 +122,21 @@ extension Windows {
             later.send(["t": "unlock", "credential": "cred", "authenticator": a.base64URL, "client": c.base64URL, "signature": (try? key.signature(for: a + Data(SHA256.hash(data: c))).derRepresentation.base64URL) ?? ""])
             let opened = await later.next("unlocked")
             #expect(opened != nil)
+
+            // Away from the app for long enough, even with the connection still open: Face ID again.
+            let lasts = PhoneHub.unlockLasts; PhoneHub.unlockLasts = 0.3; defer { PhoneHub.unlockLasts = lasts }
+            later.send(["t": "shown", "is": false]); await r.pause(0.5)
+            later.send(["t": "shown", "is": true])
+            guard let again = await later.next("locked"), let third = again["challenge"] as? String else { Issue.record("not locked again"); return }
+            later.send(["t": "open"]); await r.pause(0.3)
+            #expect(r.model.workspace.terminals.count == 1, "nothing while locked again")
+            let c3 = client("webauthn.get", third)
+            later.send(["t": "unlock", "credential": "cred", "authenticator": a.base64URL, "client": c3.base64URL, "signature": (try? key.signature(for: a + Data(SHA256.hash(data: c3))).derRepresentation.base64URL) ?? ""])
+            #expect(await later.next("unlocked") != nil)
+            // Back soon enough: nothing is asked.
+            later.send(["t": "shown", "is": false]); later.send(["t": "shown", "is": true]); await r.pause(0.2)
+            later.send(["t": "open"])
+            #expect(await later.next("opened") != nil)
         }
     }
 
