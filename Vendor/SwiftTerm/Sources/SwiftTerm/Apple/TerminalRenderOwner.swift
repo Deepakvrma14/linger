@@ -294,11 +294,8 @@ final class TerminalRenderOwner: Sendable {
     func feed(borrowedBytes: Span<UInt8>) -> Bool? {
         feedTransaction { terminal in
             terminal.feedBorrowed(borrowedBytes)
-            if let tap = mirrorTap.withLock({ $0 }) {
-                var copy = [UInt8](); copy.reserveCapacity(borrowedBytes.count)
-                for i in borrowedBytes.indices { copy.append(borrowedBytes[i]) }
-                tap(copy)
-            }
+            // One copy at once: byte by byte made output three times slower.
+            if let tap = mirrorTap.withLock({ $0 }) { tap(borrowedBytes.withUnsafeBufferPointer { Array($0) }) }
         }
     }
 
