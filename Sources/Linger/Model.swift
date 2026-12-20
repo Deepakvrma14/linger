@@ -61,6 +61,8 @@ import SwiftUI
     /// Moves on every few seconds, so "3m ago" stays true.
     private(set) var now = Date()
     /// All machines in your SSH settings: those that are new, and then the most used first.
+    /// Phones that may use the terminals.
+    @ObservationIgnored var phone: PhoneHub?
     var machineNames: [String] = []
     /// Added lately, and not opened yet.
     var newMachines: Set<String> = []
@@ -164,6 +166,8 @@ import SwiftUI
         let ours = Set(workspace.terminals.map(\.id))
         DispatchQueue.global(qos: .utility).async { [keeper] in keeper?.tidyUp(keeping: ours) }
         machines.tidyUp(keeping: ours); pulses.start()
+        phone = PhoneHub(model: self, folders: folders, files: Bundle.main.resourceURL?.appendingPathComponent("phone") ?? folders.support)
+        phone?.start()
         changed(); onArrange()
     }
 
@@ -185,6 +189,7 @@ import SwiftUI
     }
 
     func quit() {
+        phone?.goodbye(.quit); phone?.stop(.quit)
         if let q = workspace.quick { if q.isWorthKeeping { workspace.keepQuick() } else { workspace.quick = nil; keeper.end(q.id, within: 0.5) } }
         saveNow(); knowledge.saveNow(); controllers.values.forEach { $0.leave() }; databases.leaveAll(); tunnels.leave(); pulses.stop()
     }
@@ -216,7 +221,11 @@ import SwiftUI
         return group.count > 1 && group.contains(s) ? group : [s]
     }
     /// Those someone is looking at right now.
-    private var seen: Set<String> { isQuickInFront() ? Set([workspace.quick?.id].compactMap(\.self)) : isWindowInFront() && panel != .overview && panel != .welcome && !showsDatabase ? Set(panes) : [] }
+    private var seen: Set<String> { (isQuickInFront() ? Set([workspace.quick?.id].compactMap(\.self)) : isWindowInFront() && panel != .overview && panel != .welcome && !showsDatabase ? Set(panes) : []).union(onPhone) }
+    /// Those shown on a phone right now.
+    var onPhone: Set<String> = [] { didSet { if onPhone != oldValue { look(); changed() } } }
+    /// Looked at on a phone, without being opened there.
+    func lookedAt(_ id: String) { if workspace[id]?.isUnseen == true { workspace.change(id) { $0.look() }; changed() } }
 
     @discardableResult
     func open(_ place: Place, folder: String? = nil, name: String? = nil, database: String? = nil, run commands: [String] = [], sshArguments: [String] = [], beside: Bool = false, select: Bool = true) -> String {
@@ -473,6 +482,7 @@ import SwiftUI
         let new = workspace.names(home: home)
         if new != names { names = new }
         refreshLine(); saveSoon()
+        phone?.changed()
     }
 
     func refreshLine() {

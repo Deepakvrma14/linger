@@ -14,3 +14,4 @@ Edited:
 - `Pty.swift`: programs start without any of the app's open files.
 - `LingerMirror.swift` is new, for a phone that shows a terminal: `Terminal.replay(scrollback:)` writes bytes that draw the terminal again in an empty one of the same size, and `TerminalView.mirror(scrollback:tap:)` gives that copy and then every batch of output (`copy(scrollback:then:)` gives one more copy for another watcher), under the terminal lock so that nothing is missed or doubled. `Apple/TerminalRenderOwner.swift` hands each batch to that tap. `Terminal.swift` tells how mouse events are written (`mouseEncoding`).
 - `Mac/MacTerminalView.swift` and `Apple/AppleTerminalView.swift`: `pinnedSize`, a size that someone else has borrowed, wins over the size of the view until it is given back.
+- `MacTerminalView.keyDown(with:)` is `open`, so that Linger can notice typing on the Mac (a terminal a phone shows then takes the Mac's size again).

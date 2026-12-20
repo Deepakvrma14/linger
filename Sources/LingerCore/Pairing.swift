@@ -68,7 +68,7 @@ public func randomText(_ bytes: Int) -> String {
 }
 
 /// Equal or not, in the same time either way.
-func same(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+public func same(_ a: [UInt8], _ b: [UInt8]) -> Bool {
     guard a.count == b.count else { return false }
     var difference: UInt8 = 0
     for i in a.indices { difference |= a[i] ^ b[i] }

@@ -77,7 +77,12 @@ final class EngineView: LocalProcessTerminalView {
     override func rangeChanged(source: TerminalView, startY: Int, endY: Int) { controller?.screenChanged() }
     override func scrolled(source: TerminalView, position: Double) { super.scrolled(source: source, position: position); controller?.screenChanged() }
 
-    override func paste(_ sender: Any) { guard controller?.takesKeys != false else { return }; controller?.wasUsed = true; if controller?.paste(from: Self.clipboard) != true { super.paste(sender) } }
+    /// Typing or clicking here gives the terminal back its size on the Mac, if a phone had it.
+    override func keyDown(with event: NSEvent) { macUsed(); super.keyDown(with: event) }
+    override func mouseDown(with event: NSEvent) { macUsed(); super.mouseDown(with: event) }
+    private func macUsed() { if pinnedSize != nil, let c = controller { c.model.phone?.macUsed(c.id) } }
+
+    override func paste(_ sender: Any) { macUsed(); guard controller?.takesKeys != false else { return }; controller?.wasUsed = true; if controller?.paste(from: Self.clipboard) != true { super.paste(sender) } }
     override func menu(for event: NSEvent) -> NSMenu? { controller?.menu() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func becomeFirstResponder() -> Bool { let ok = super.becomeFirstResponder(); if ok { notifyUpdateChanges = true; controller?.gotFocus() }; return ok }

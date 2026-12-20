@@ -158,7 +158,7 @@ private final class Exchange: @unchecked Sendable {
         guard head["upgrade"]?.lowercased() == "websocket", head["connection"]?.lowercased().contains("upgrade") == true,
               head["sec-websocket-version"] == "13", let key = head["sec-websocket-key"], Data(base64Encoded: key)?.count == 16 else { refuse(400); return }
         guard head["origin"]?.lowercased() == "https://" + host.lowercased() else { refuse(403); return }
-        let link = PhoneLink(id: server.newID(), connection: connection, server: server)
+        let link = PhoneLink(id: server.newID(), host: String(host.lowercased().split(separator: ":").first ?? ""), connection: connection, server: server)
         self.link = link
         send(HTTPHead.answer(101, ["Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Accept": LingerCore.WebSocket.accept(key: key)]), close: false)
         let leftover = buffer; buffer = []
@@ -178,6 +178,8 @@ private final class Exchange: @unchecked Sendable {
 /// A live connection to one phone. Can be told things from any thread, also from where a terminal's output is read: it only ever queues.
 final class PhoneLink: @unchecked Sendable {
     let id: Int
+    /// The name the phone used for this Mac.
+    let host: String
     private let connection: NWConnection
     private let server: PhoneServer
     private let lock = NSLock()
@@ -193,7 +195,7 @@ final class PhoneLink: @unchecked Sendable {
     /// More than this waiting means the phone can't keep up. It is sent away, and comes back to a fresh copy.
     static let most = 8 << 20
 
-    fileprivate init(id: Int, connection: NWConnection, server: PhoneServer) { self.id = id; self.connection = connection; self.server = server }
+    fileprivate init(id: Int, host: String, connection: NWConnection, server: PhoneServer) { self.id = id; self.host = host; self.connection = connection; self.server = server }
 
     fileprivate func begin() {
         let server = server
@@ -213,13 +215,16 @@ final class PhoneLink: @unchecked Sendable {
     /// A piece of the screen of the terminal being watched.
     func sendScreen(_ number: UInt32, _ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
-        let isNew = lock.withLock { () -> Bool in
+        let isFull = lock.withLock { () -> Bool in
             guard !isOver else { return false }
-            if let s = screen, s.number == number { screen!.bytes += bytes; return false }
-            if let s = screen { waiting += LingerCore.WebSocket.frame(.binary(PhoneFrame.encode(number: s.number, s.bytes))) }
-            screen = (number, bytes); return true
+            if let s = screen, s.number == number { screen!.bytes += bytes } else {
+                if let s = screen { waiting += LingerCore.WebSocket.frame(.binary(PhoneFrame.encode(number: s.number, s.bytes))) }
+                screen = (number, bytes)
+            }
+            return waiting.count + (screen?.bytes.count ?? 0) + inFlight > Self.most
         }
-        if isNew || true { flushSoon() }
+        if isFull { connection.cancel(); ended(); return }
+        flushSoon()
     }
 
     func close(_ bye: ToPhone.Bye? = nil) {

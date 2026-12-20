@@ -2816,7 +2816,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         return super.performKeyEquivalent(with: event)
     }
 
-    public override func keyDown(with event: NSEvent) {
+    open override func keyDown(with event: NSEvent) {
         keyboardRouter.keyDown(event)
     }
 
