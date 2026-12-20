@@ -2,7 +2,7 @@ import LingerCore
 import SwiftUI
 
 /// What lies over the terminals. Only one thing at a time, and a click beside it puts it away.
-enum Panel: Equatable { case question, palette, composer, overview, welcome, seen, database }
+enum Panel: Equatable { case question, palette, composer, overview, welcome, seen, database, phone }
 
 struct Overlay: View {
     let model: Model
@@ -16,6 +16,7 @@ struct Overlay: View {
             case .overview?: Overview(model: model)
             case .welcome?: Welcome(model: model)
             case .seen?: SeenPanel(model: model)
+            case .phone?: if let hub = model.phone { PhonePanel(model: model, hub: hub) }
             case .database?: DatabaseFormPanel(databases: model.databases).padding(.leading, 8).padding(.trailing, 16).padding(.bottom, 16)
             case nil: EmptyView()
             }

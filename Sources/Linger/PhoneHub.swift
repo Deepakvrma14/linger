@@ -22,8 +22,9 @@ struct PhoneBook: Codable, Sendable {
     private(set) var server: PhoneServer?
     /// Shown on the Mac, while it is good.
     private(set) var code: PairingCode?
-    /// For the phone panel on the Mac.
-    var onChange: () -> Void = {}
+    /// Counts changes, for the phone page on the Mac to follow.
+    let changes = Changes()
+    func onChange() { changes.count &+= 1 }
     let awake = StayAwake()
     let tailscale: Tailscale
     private let files: URL
@@ -33,6 +34,8 @@ struct PhoneBook: Codable, Sendable {
     static let scrollback = 1000
     /// Tests listen on any free port, and leave Tailscale alone.
     static var port = PhoneServer.port, usesTailscale = true
+    /// The phone app's own files, when they aren't in the app.
+    static var files: URL?
     /// Where it listens, once it does.
     private(set) var port: UInt16?
 
@@ -64,6 +67,9 @@ struct PhoneBook: Codable, Sendable {
         book = file.load()
         tailscale = Tailscale(folder: folders.support.appendingPathComponent("Tailscale"))
         tailscale.onChange = { [weak self] in self?.tailscaleChanged() }
+        awake.onChange = { [weak self] in self?.changed(); self?.onChange() }
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.goodbye(.sleep) } }
     }
 
     var isOn: Bool { model.settings.usesPhone }
@@ -128,12 +134,7 @@ struct PhoneBook: Codable, Sendable {
 
     /// A new code, for the panel to show.
     func newCode() { code = PairingCode(now: Date()); onChange() }
-    /// The panel shows one as long as it is open. Only time makes a new one by itself, never wrong tries.
-    func freshCode() -> PairingCode? {
-        if let c = code, !c.isGood(now: Date()), Date().timeIntervalSince(c.made) >= PairingCode.lifetime { code = PairingCode(now: Date()) }
-        return code
-    }
-    func forgetCode() { code = nil }
+    func forgetCode() { code = nil; onChange() }
 
     func remove(_ phone: String) {
         for v in visitors.values where v.phone == phone { leave(v); v.link.close(.removed); visitors[v.link.id] = nil }
@@ -359,9 +360,11 @@ struct PhoneBook: Codable, Sendable {
     private func sendState(to v: Visitor) { let s = state(); v.sent = s; v.link.send(.state(s)) }
 
     private func tick() {
-        // Times like "for 5 minutes" go on by themselves.
+        // Times like "for 5 minutes" go on by themselves. The phone hears something at least this often, so that it notices when the Mac is gone.
         changed()
-        if let c = code, !c.isGood(now: Date()) { onChange() }
+        for v in visitors.values where v.isIn { v.link.send(.tick) }
+        // A code only gets old by itself. One used up by wrong tries waits for someone at the Mac.
+        if let c = code, Date().timeIntervalSince(c.made) >= PairingCode.lifetime { code = PairingCode(now: Date()); onChange() }
     }
 
     func state() -> PhoneState {
@@ -447,6 +450,8 @@ struct PhoneBook: Codable, Sendable {
 
     static func hash(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
 }
+
+@Observable final class Changes { var count = 0 }
 
 /// To all phones that watch one terminal, each with the number of the copy it has. Called under the terminal's lock.
 final class Fanout: @unchecked Sendable {

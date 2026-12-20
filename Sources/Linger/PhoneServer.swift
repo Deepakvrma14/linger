@@ -89,13 +89,17 @@ final class PhoneServer: @unchecked Sendable {
         }
     }
 
-    /// The page may only use what comes from here, and only show itself.
-    static let rules = [
-        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
-        "Cache-Control": "no-cache",
-    ]
+    /// The page may only use what comes from here, and only show itself. Its live connection is named outright, since not every Safari counts it as "self".
+    static func rules(host: String) -> [String: String] {
+        let name = String(host.lowercased().split(separator: ":").first ?? "")
+        let live = name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" } && !name.isEmpty ? " wss://\(name)" : ""
+        return [
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'\(live); font-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-cache",
+        ]
+    }
 }
 
 private final class Once: @unchecked Sendable {
@@ -146,8 +150,9 @@ private final class Exchange: @unchecked Sendable {
             guard let host = head["host"], server.isAllowed(host: host) else { refuse(403); return }
             guard head.method == "GET" || head.method == "HEAD" else { refuse(405); return }
             if head.path == "/live" { upgrade(head, host: host); return }
-            guard let (data, type) = server.file(head.path) else { send(HTTPHead.answer(404, PhoneServer.rules.merging(["Content-Type": "text/plain"]) { $1 }, body: Array("Not here.".utf8)), close: head["connection"]?.lowercased() == "close"); continue }
-            var answer = HTTPHead.answer(200, PhoneServer.rules.merging(["Content-Type": type]) { $1 }, body: Array(data))
+            let rules = PhoneServer.rules(host: host)
+            guard let (data, type) = server.file(head.path) else { send(HTTPHead.answer(404, rules.merging(["Content-Type": "text/plain"]) { $1 }, body: Array("Not here.".utf8)), close: head["connection"]?.lowercased() == "close"); continue }
+            var answer = HTTPHead.answer(200, rules.merging(["Content-Type": type]) { $1 }, body: Array(data))
             if head.method == "HEAD" { answer.removeLast(data.count) }
             send(answer, close: head["connection"]?.lowercased() == "close")
         }
@@ -167,7 +172,7 @@ private final class Exchange: @unchecked Sendable {
     }
 
     private func refuse(_ status: Int) {
-        send(HTTPHead.answer(status, PhoneServer.rules.merging(["Content-Type": "text/plain", "Connection": "close"]) { $1 }, body: Array(HTTPHead.reason(status).utf8)), close: true)
+        send(HTTPHead.answer(status, PhoneServer.rules(host: "").merging(["Content-Type": "text/plain", "Connection": "close"]) { $1 }, body: Array(HTTPHead.reason(status).utf8)), close: true)
     }
 
     private func send(_ bytes: [UInt8], close: Bool) {

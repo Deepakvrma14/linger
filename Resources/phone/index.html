@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Linger">
+<meta name="theme-color" content="#191C23">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="xterm.css">
+<link rel="stylesheet" href="app.css">
+<title>Linger</title>
+</head>
+<body class="apart">
+<div id="app">
+
+  <section id="install" class="page" hidden>
+    <img class="icon" src="icon-180.png" alt="">
+    <h1>Put Linger on your Home Screen</h1>
+    <p>In Safari, tap the Share button, then <b>Add to Home Screen</b>. Open Linger from there: that's where it can use Face ID and send you notifications.</p>
+  </section>
+
+  <section id="pair" class="page" hidden>
+    <img class="icon" src="icon-180.png" alt="">
+    <h1>Type the code shown on your Mac</h1>
+    <p>On your Mac, open Linger and choose <b>Linger&nbsp;&gt; iPhone</b>.</p>
+    <input id="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" aria-label="Code from your Mac">
+    <p id="pair-note" class="note" role="status"></p>
+  </section>
+
+  <section id="faceid" class="page" hidden>
+    <img class="icon" src="icon-180.png" alt="">
+    <h1>Open Linger with Face ID</h1>
+    <p>Then nobody else can use your Mac from this iPhone, even when it's unlocked.</p>
+    <button id="faceid-yes" class="strong">Use Face ID</button>
+    <button id="faceid-no" class="plain">Not Now</button>
+    <p id="faceid-note" class="note" role="status"></p>
+  </section>
+
+  <section id="locked" class="page" hidden>
+    <img class="icon" src="icon-180.png" alt="">
+    <h1>Linger is locked</h1>
+    <button id="unlock" class="strong">Unlock with Face ID</button>
+    <p id="locked-note" class="note" role="status"></p>
+  </section>
+
+  <section id="list" hidden>
+    <header class="top">
+      <h1>Linger</h1>
+      <button id="new" class="quiet" aria-label="New terminal">New</button>
+    </header>
+    <p class="status" role="status"><span class="dot"></span><span class="words"></span></p>
+    <div id="scroll">
+      <div id="offer" hidden>
+        <p>Get a notification when a chat needs you, even when this app is closed.</p>
+        <div class="row-buttons"><button id="offer-yes" class="strong small">Turn On</button><button id="offer-no" class="plain small">Not Now</button></div>
+      </div>
+      <div id="waiting"></div>
+      <div id="items"></div>
+      <p id="empty" class="note" hidden>Nothing is open on your Mac. Tap New to start a terminal there.</p>
+    </div>
+  </section>
+
+  <section id="terminal" hidden>
+    <header class="top bar">
+      <button id="back" class="quiet" aria-label="All terminals"><span aria-hidden="true">‹</span> Terminals</button>
+      <h1 id="t-name"></h1>
+      <button id="close" class="quiet">Close</button>
+    </header>
+    <p class="status" role="status"><span class="dot"></span><span class="words"></span></p>
+    <div id="macsize" hidden><span>Shown at your Mac's size.</span><button id="fit" class="quiet">Fit to iPhone</button></div>
+    <div id="screen"></div>
+    <div id="question" hidden></div>
+    <div id="keys" role="toolbar" aria-label="Keys">
+      <button data-key="esc">esc</button><button data-key="tab">tab</button><button data-key="stab">⇧tab</button>
+      <button data-key="up" aria-label="Up">↑</button><button data-key="down" aria-label="Down">↓</button><button data-key="left" aria-label="Left">←</button><button data-key="right" aria-label="Right">→</button>
+      <button data-key="cc">⌃C</button><button data-key="cd">⌃D</button><button data-key="cr">⌃R</button><button data-key="cl">⌃L</button><button data-key="cz">⌃Z</button>
+      <button data-key="enter" aria-label="Return">⏎</button>
+    </div>
+    <form id="composer">
+      <textarea id="words" rows="1" placeholder="Type, then Return to send" enterkeyhint="send" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the terminal"></textarea>
+    </form>
+  </section>
+
+  <div id="sheet" hidden><div class="card" role="dialog" aria-modal="true"></div></div>
+  <p id="toast" role="alert" hidden></p>
+</div>
+<script src="xterm.js"></script>
+<script src="addon-fit.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -12,7 +12,7 @@ import LingerCore
         func line() -> NSMenuItem { .separator() }
 
         menu("Linger", [
-            item("About Linger", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), to: nil), item("Settings…", #selector(AppDelegate.showSettings), ","), line(),
+            item("About Linger", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), to: nil), item("Settings…", #selector(AppDelegate.showSettings), ","), item("iPhone…", #selector(AppDelegate.showPhone)), line(),
             item("Hide Linger", #selector(NSApplication.hide(_:)), "h", to: nil), item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option], to: nil), item("Show All", #selector(NSApplication.unhideAllApplications(_:)), to: nil), line(),
             item("Quit (Terminals Keep Running)", #selector(NSApplication.terminate(_:)), "q", to: nil),
         ])

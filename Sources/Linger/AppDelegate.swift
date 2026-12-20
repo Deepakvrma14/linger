@@ -118,6 +118,8 @@ import SwiftUI
     /// The same key in a database: to the line with the statement.
     @objc func compose() { if model.frontBrowser != nil { if model.panel != nil { model.putAway() }; main.browserView.focusField(); return }; main.show(); if model.panel == .composer { model.putAway() } else { model.compose() } }
     @objc func showWelcome() { main.show(); model.panel = .welcome }
+    @objc func showPhone() { main.show(); model.panel = .phone }
+
     @objc func showSettings() {
         let window = settingsWindow ?? {
             let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))

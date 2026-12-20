@@ -170,6 +170,8 @@ public enum ToPhone: Equatable, Sendable {
     case refused(String)
     /// The connection ends on purpose.
     case bye(Bye)
+    /// Nothing new, but the Mac is still there.
+    case tick
 
     public var text: String {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -183,6 +185,7 @@ public enum ToPhone: Equatable, Sendable {
         case .closeAsks(let id, let why): try? encoder.encode(["t": "closeAsks", "id": id, "why": why])
         case .refused(let words): try? encoder.encode(["t": "refused", "words": words])
         case .bye(let why): try? encoder.encode(["t": "bye", "why": why.rawValue])
+        case .tick: try? encoder.encode(["t": "tick"])
         }
         return data.map { String(decoding: $0, as: UTF8.self) } ?? #"{"t":"refused","words":"Something went wrong on the Mac."}"#
     }

@@ -1,0 +1,130 @@
+/* Linger on the iPhone: the same colours as on the Mac, set by the Mac itself. */
+:root {
+  --terminal: #20242C; --sidebar: #191C23; --raised: #2A2F39; --hairline: #353A45;
+  --text: #D9DCE3; --muted: #8B92A1; --attention: #F2B84B; --on-attention: #1B1D22;
+  --working: #7FB4E6; --done: #7CC7A2; --error: #E5776F;
+  --vh: 100vh; --vy: 0px;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--sidebar); color: var(--text); overscroll-behavior: none; }
+body { font: 17px/1.35 -apple-system, system-ui, sans-serif; -webkit-text-size-adjust: 100%; -webkit-user-select: none; user-select: none; }
+#app { position: fixed; inset: 0 0 auto 0; height: var(--vh); transform: translateY(var(--vy)); display: flex; flex-direction: column; overflow: hidden; }
+section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+section[hidden] { display: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
+button:disabled { opacity: .4; }
+
+/* Pages with one thing to do */
+.page { align-items: center; justify-content: center; text-align: center; padding: calc(env(safe-area-inset-top) + 24px) 32px calc(env(safe-area-inset-bottom) + 32px); gap: 14px; }
+.page .icon { width: 72px; height: 72px; border-radius: 16px; margin-bottom: 6px; }
+.page h1 { font-size: 24px; font-weight: 600; line-height: 1.2; margin: 0; max-width: 18em; text-wrap: balance; }
+.page p { text-wrap: pretty; }
+.page p { color: var(--muted); margin: 0; max-width: 22em; }
+.page p b { color: var(--text); font-weight: 600; }
+.note { color: var(--muted); font-size: 15px; min-height: 1.35em; }
+.note.bad { color: var(--error); }
+.strong, .plain { min-width: 220px; min-height: 50px; padding: 0 22px; border-radius: 12px; font-weight: 600; }
+.strong { background: var(--working); color: var(--sidebar); }
+.plain { color: var(--text); background: var(--raised); }
+.small { min-width: 0; min-height: 40px; font-size: 15px; border-radius: 10px; }
+.code { width: 7.2em; font: 600 34px/1.2 var(--mono); letter-spacing: .18em; text-align: center; color: var(--text); background: var(--raised);
+  border: 1px solid var(--hairline); border-radius: 14px; padding: 12px 6px 12px 14px; margin-top: 10px; -webkit-user-select: text; user-select: text; }
+.code::placeholder { color: var(--hairline); }
+
+/* The top of the list and of a terminal */
+.top { display: flex; align-items: center; gap: 12px; padding: calc(env(safe-area-inset-top) + 10px) 16px 0; min-height: calc(env(safe-area-inset-top) + 54px); }
+.top h1 { flex: 1; margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -.01em; }
+.quiet { color: var(--working); font-size: 17px; min-height: 44px; padding: 0 4px; }
+.status { display: flex; align-items: center; gap: 7px; margin: 0; padding: 2px 16px 10px; font-size: 13px; color: var(--muted); min-height: 30px; }
+.status .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+body.together .status .dot { background: var(--done); }
+body.apart .status .dot { background: var(--error); }
+body.apart .status .words { color: var(--text); }
+
+#scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 0 0 calc(env(safe-area-inset-bottom) + 24px); }
+body.apart #scroll .row, body.apart #scroll .card, body.apart #scroll h2 { opacity: .55; }
+body.apart #new, body.apart #scroll button.act, body.apart #composer, body.apart #keys, body.apart #question button, body.apart #close { pointer-events: none; opacity: .35; }
+
+/* Someone is waiting for you: the only amber on the screen. */
+#waiting:empty { display: none; }
+#waiting { padding: 4px 12px 10px; display: grid; gap: 10px; }
+.card { background: var(--raised); border-radius: 14px; padding: 14px 14px 12px; }
+.card .who { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.card .who b { color: var(--text); font-weight: 600; font-size: 15px; }
+.card .ask { font-size: 17px; font-weight: 600; margin: 8px 0 0; }
+.card .detail { font: 13px/1.4 var(--mono); color: var(--muted); margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; max-height: 7.2em; overflow: hidden; }
+.answers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.answers button { min-height: 40px; padding: 0 16px; border-radius: 10px; background: var(--terminal); font-size: 15px; font-weight: 600; }
+.answers button.first { background: var(--attention); color: var(--on-attention); }
+.answers .open { margin-left: auto; background: none; color: var(--working); font-weight: 500; padding: 0 4px; }
+
+#offer { margin: 4px 12px 12px; background: var(--raised); border-radius: 14px; padding: 14px; font-size: 15px; }
+#offer p { margin: 0 0 12px; }
+.row-buttons { display: flex; gap: 8px; }
+
+/* The list, as in the Mac's sidebar */
+h2 { display: flex; align-items: center; margin: 14px 16px 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
+h2 span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+h2.careful { color: var(--error); }
+h2 button { font-size: 15px; font-weight: 500; color: var(--working); min-height: 36px; padding: 0 4px; }
+h2 button.add { font-size: 24px; font-weight: 300; line-height: 1; color: var(--muted); min-width: 44px; min-height: 36px; margin-right: -8px; }
+.row { display: grid; grid-template-columns: 22px 1fr; column-gap: 8px; width: 100%; text-align: left; padding: 9px 16px 9px 12px; min-height: 56px; align-items: center; }
+.row:active { background: var(--raised); }
+.row svg { grid-row: span 2; align-self: start; margin-top: 4px; justify-self: center; }
+.row .name { font-size: 16px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .sentence { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.unseen .name, .row.waiting .name { font-weight: 650; }
+.row.waiting .sentence { color: var(--attention); }
+.row.careful .name { color: var(--error); }
+.row.idle .name { color: var(--muted); font-weight: 400; }
+
+/* A terminal */
+.bar { gap: 6px; padding-left: 8px; padding-right: 12px; }
+.bar h1 { font-size: 17px; font-weight: 600; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#back, #close { flex: none; min-width: 92px; }
+#back { text-align: left; }
+#close { text-align: right; }
+#back span { font-size: 26px; line-height: 0; position: relative; top: 2px; margin-right: 1px; }
+#terminal .status { padding-bottom: 6px; }
+#macsize { display: flex; align-items: center; gap: 8px; margin: 0 8px 6px; padding: 6px 10px; border-radius: 10px; background: var(--raised); font-size: 13px; color: var(--muted); }
+#macsize span { flex: 1; }
+#macsize[hidden] { display: none; }
+#macsize .quiet { font-size: 15px; min-height: 32px; }
+#screen { flex: 1; min-height: 0; background: var(--terminal); padding: 6px 4px 0 6px; overflow: auto; -webkit-overflow-scrolling: touch; }
+#screen .xterm { height: 100%; }
+#screen .xterm-viewport, #screen .xterm-screen, #screen .xterm { background-color: var(--terminal) !important; }
+#screen .xterm-helper-textarea { pointer-events: none; }
+#question { background: var(--sidebar); padding: 10px 10px 0; }
+#question .card { padding: 12px; }
+#question .ask { font-size: 15px; margin-top: 4px; }
+#keys { display: flex; gap: 6px; overflow-x: auto; padding: 8px 8px 6px; background: var(--sidebar); scrollbar-width: none; flex: none; }
+#keys::-webkit-scrollbar { display: none; }
+#keys button { flex: none; min-width: 44px; height: 38px; padding: 0 10px; border-radius: 8px; background: var(--raised); font: 500 15px var(--mono); }
+#keys button:active, #keys button.on { background: var(--hairline); }
+#composer { padding: 0 8px calc(env(safe-area-inset-bottom) + 8px); background: var(--sidebar); flex: none; }
+body.typing #composer { padding-bottom: 8px; }
+#words { display: block; width: 100%; resize: none; max-height: 7.5em; min-height: 44px; font: 16px/1.35 var(--mono); color: var(--text); background: var(--terminal);
+  border: 1px solid var(--hairline); border-radius: 12px; padding: 11px 12px; -webkit-user-select: text; user-select: text; }
+#words::placeholder { color: var(--muted); font-family: -apple-system, system-ui, sans-serif; }
+
+/* Asking before something is stopped, and choosing where a new terminal goes */
+#sheet { position: absolute; inset: 0; background: rgba(0, 0, 0, .45); display: flex; align-items: flex-end; padding: 10px 10px calc(env(safe-area-inset-bottom) + 10px); z-index: 5; }
+#sheet[hidden] { display: none; }
+#sheet .card { width: 100%; padding: 18px 16px 12px; background: var(--raised); }
+#sheet h3 { margin: 0 0 6px; font-size: 17px; font-weight: 600; }
+#sheet p { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
+#sheet .choices { display: grid; gap: 8px; }
+#sheet .choices button { min-height: 50px; border-radius: 12px; background: var(--terminal); font-weight: 600; text-align: left; padding: 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sheet .choices button.danger { color: var(--error); text-align: center; }
+#sheet .choices button.cancel { background: none; color: var(--working); text-align: center; font-weight: 500; }
+
+#toast { position: absolute; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 120px); margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--text); color: var(--sidebar); font-size: 15px; z-index: 6; }
+#toast[hidden] { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  #sheet .card { animation: rise .18s ease-out; }
+  @keyframes rise { from { transform: translateY(16px); opacity: 0; } }
+}

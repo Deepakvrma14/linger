@@ -9,7 +9,7 @@ import Testing
 extension Windows {
 @MainActor @Suite(.serialized) struct PhoneHubTests {
     private func phoneRig(_ body: (Rig, PhoneHub, UInt16) async -> Void) async {
-        PhoneHub.port = 0; PhoneHub.usesTailscale = false
+        PhoneHub.port = 0; PhoneHub.usesTailscale = false; PhoneHub.files = TestHome.resources.appendingPathComponent("phone")
         let r = Rig(change: { $0.usesPhone = true }); #expect(await r.ready(r.here), "\(r.screen(r.here))")
         guard let hub = r.model.phone else { Issue.record("no phone hub"); r.end(); return }
         #expect(await r.wait { hub.port != nil })
@@ -71,6 +71,8 @@ extension Windows {
             #expect(status == 403)
             let (missing, _) = await TestPhone.get("/../Info.plist", port: port)
             #expect(missing == 404)
+            let (ok, page) = await TestPhone.get("/manifest.webmanifest", port: port)
+            #expect(ok == 200 && page.contains("standalone"), "\(ok) \(page.prefix(200))")
         }
     }
 

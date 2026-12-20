@@ -166,7 +166,7 @@ import SwiftUI
         let ours = Set(workspace.terminals.map(\.id))
         DispatchQueue.global(qos: .utility).async { [keeper] in keeper?.tidyUp(keeping: ours) }
         machines.tidyUp(keeping: ours); pulses.start()
-        phone = PhoneHub(model: self, folders: folders, files: Bundle.main.resourceURL?.appendingPathComponent("phone") ?? folders.support)
+        phone = PhoneHub(model: self, folders: folders, files: PhoneHub.files ?? Bundle.main.resourceURL?.appendingPathComponent("phone") ?? folders.support)
         phone?.start()
         changed(); onArrange()
     }
@@ -221,7 +221,7 @@ import SwiftUI
         return group.count > 1 && group.contains(s) ? group : [s]
     }
     /// Those someone is looking at right now.
-    private var seen: Set<String> { (isQuickInFront() ? Set([workspace.quick?.id].compactMap(\.self)) : isWindowInFront() && panel != .overview && panel != .welcome && !showsDatabase ? Set(panes) : []).union(onPhone) }
+    private var seen: Set<String> { (isQuickInFront() ? Set([workspace.quick?.id].compactMap(\.self)) : isWindowInFront() && panel != .overview && panel != .welcome && panel != .phone && !showsDatabase ? Set(panes) : []).union(onPhone) }
     /// Those shown on a phone right now.
     var onPhone: Set<String> = [] { didSet { if onPhone != oldValue { look(); changed() } } }
     /// Looked at on a phone, without being opened there.
