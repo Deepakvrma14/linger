@@ -220,6 +220,9 @@ Find the database addresses in the .env files of my projects in ~/Code and write
 where that is clear. Show me the list before you write anything, and never print a password.
 ```
 
+If you'd rather Claude Code didn't read your `.env` files, open the Databases tab (⇧⌘D), choose
+**Add a Database** and paste their lines there yourself, one database at a time.
+
 **Set up the iPhone**
 
 ```text
