@@ -367,6 +367,7 @@ function openTerminal(id) {
 }
 
 function closeTerminal() {
+  stopGlide();
   if (app.open) send({ t: 'unwatch' });
   app.open = null; app.number = 0;
   $('#words').blur();
@@ -393,6 +394,7 @@ function watch() {
 /** A fresh copy of the terminal follows, at this size. */
 function begin(m) {
   app.number = m.number; app.isPhoneSize = m.isPhoneSize;
+  stopGlide(); finger.rest = 0;
   term.reset();
   term.options.fontSize = m.isPhoneSize ? app.fontSize : macFont(m.cols);
   term.resize(m.cols, m.rows);
@@ -415,6 +417,129 @@ function screen(buffer) {
   if (number !== app.number) return;
   term.write(new Uint8Array(buffer, 4));
 }
+
+// MARK: Scrolling with a finger
+
+// xterm.js scrolls only with a wheel, so a finger moving up or down is followed here. It goes back through the phone's own copy of the history,
+// or, for a program that takes the mouse or fills the screen (Claude Code, less, vim), to the Mac, where its own wheel would send it.
+// At the Mac's size the box the terminal sits in scrolls too: up and down are handled here, sideways is left to the browser.
+const finger = { axis: null, x0: 0, y0: 0, y: 0, column: 0, row: 0, moves: [], rest: 0, top: 0, glide: 0, tokens: 6, filled: 0 };
+
+function cellHeight() {
+  const s = term && $('#screen .xterm-screen');
+  return s && term.rows ? s.getBoundingClientRect().height / term.rows : 0;
+}
+
+/** A program that takes the mouse or fills the screen scrolls itself: the Mac sends it wheel turns or arrow keys. */
+function programScrolls() { return term.buffer.active.type !== 'normal' || term.modes.mouseTrackingMode !== 'none'; }
+
+/** As on the Mac: about a hundred turns a second, and at most six at once. */
+function turns(wanted) {
+  const now = performance.now();
+  finger.tokens = Math.min(6, finger.tokens + (now - finger.filled) / 10); finger.filled = now;
+  const n = Math.min(wanted, Math.floor(finger.tokens));
+  finger.tokens -= n;
+  return n;
+}
+
+/** The history, or the program. `px` more than zero goes towards what came before. Answers the points that couldn't be used. */
+function scrollLines(px) {
+  const cell = cellHeight();
+  if (!cell) return px;
+  finger.rest += px;
+  const lines = Math.trunc(finger.rest / cell);
+  if (!lines) return 0;
+  finger.rest -= lines * cell;
+  if (programScrolls()) {
+    const n = turns(Math.min(Math.abs(lines), 6));
+    if (n && app.open) send({ t: 'scroll', lines: Math.sign(lines) * n, column: finger.column, row: finger.row });
+    return 0;
+  }
+  const b = term.buffer.active;
+  const can = lines > 0 ? Math.min(lines, b.viewportY) : Math.max(lines, b.viewportY - b.baseY);
+  if (can) term.scrollLines(-can);
+  if (can === lines) return 0;
+  finger.rest = 0;
+  return (lines - can) * cell;
+}
+
+/** The box, when the terminal at the Mac's size is taller than the phone. */
+function scrollBox(px) {
+  const box = $('#screen'), max = box.scrollHeight - box.clientHeight;
+  if (max <= 0) return px;
+  if (Math.abs(box.scrollTop - finger.top) > 1) finger.top = box.scrollTop;
+  const want = finger.top - px, top = Math.max(0, Math.min(max, want));
+  finger.top = top; box.scrollTop = top;
+  return want < 0 ? -want : want > max ? max - want : 0;
+}
+
+/** Back through the history: the top of the box first. Forward: the history comes to its end first, so new lines show as they come, then the box. */
+function scrollBy(px) {
+  if (!term || !px) return px;
+  if (px > 0) { const rest = scrollBox(px); return rest > 0 ? scrollLines(rest) : rest; }
+  if (programScrolls()) { const rest = scrollBox(px); return rest < 0 ? scrollLines(rest) : rest; }
+  const rest = scrollLines(px);
+  return rest < 0 ? scrollBox(rest) : rest;
+}
+
+function under(t) {
+  const s = term && $('#screen .xterm-screen');
+  if (!s) return;
+  const r = s.getBoundingClientRect();
+  finger.column = Math.max(0, Math.min(term.cols - 1, Math.floor((t.clientX - r.left) / (r.width / term.cols))));
+  finger.row = Math.max(0, Math.min(term.rows - 1, Math.floor((t.clientY - r.top) / (r.height / term.rows))));
+}
+
+function stopGlide() { if (finger.glide) cancelAnimationFrame(finger.glide); finger.glide = 0; }
+
+/** After a flick it goes on by itself and slows down, as lists on the iPhone do, until it reaches an end. */
+function glide(v) {
+  let last = performance.now();
+  const step = now => {
+    const dt = Math.min(50, now - last); last = now;
+    const moved = v * dt;
+    v *= Math.pow(0.998, dt);
+    if (scrollBy(moved) !== 0 || Math.abs(v) < 0.05) { finger.glide = 0; return; }
+    finger.glide = requestAnimationFrame(step);
+  };
+  finger.glide = requestAnimationFrame(step);
+}
+
+const screenBox = $('#screen');
+screenBox.addEventListener('touchstart', e => {
+  stopGlide();
+  if (e.touches.length !== 1 || !term || e.target.closest('.scrollbar')) { finger.axis = 'none'; return; }
+  const t = e.touches[0];
+  finger.axis = null; finger.x0 = t.clientX; finger.y0 = finger.y = t.clientY; finger.rest = 0;
+  finger.moves = [[e.timeStamp, t.clientY]];
+  under(t);
+}, { passive: true });
+screenBox.addEventListener('touchmove', e => {
+  if (finger.axis === 'none' || e.touches.length !== 1) return;
+  const t = e.touches[0];
+  if (!finger.axis) {
+    const dx = t.clientX - finger.x0, dy = t.clientY - finger.y0;
+    if (Math.hypot(dx, dy) < 6) return;
+    finger.axis = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
+  }
+  if (finger.axis !== 'y') return;
+  if (e.cancelable) e.preventDefault();
+  under(t);
+  const dy = t.clientY - finger.y; finger.y = t.clientY;
+  finger.moves.push([e.timeStamp, t.clientY]);
+  while (finger.moves.length > 2 && e.timeStamp - finger.moves[0][0] > 100) finger.moves.shift();
+  scrollBy(dy);
+}, { passive: false });
+screenBox.addEventListener('touchend', e => {
+  const was = finger.axis; finger.axis = null;
+  if (was !== 'y') return;
+  const m = finger.moves, first = m[0], latest = m[m.length - 1];
+  // A finger that stopped before it was lifted leaves the screen where it is.
+  if (m.length < 2 || e.timeStamp - latest[0] > 60 || latest[0] <= first[0]) return;
+  const v = (latest[1] - first[1]) / (latest[0] - first[0]);
+  if (Math.abs(v) > 0.1) glide(v);
+}, { passive: true });
+screenBox.addEventListener('touchcancel', () => { finger.axis = null; }, { passive: true });
 
 let sizeTimer = null;
 function sizeChanged() {
@@ -501,7 +626,7 @@ window.addEventListener('resize', layout);
 
 document.addEventListener('visibilitychange', () => {
   const shown = document.visibilityState === 'visible';
-  if (!shown) { send({ t: 'shown', is: false }); if (app.open) send({ t: 'unwatch' }); return; }
+  if (!shown) { stopGlide(); send({ t: 'shown', is: false }); if (app.open) send({ t: 'unwatch' }); return; }
   if (app.socket && app.socket.readyState === 1 && app.isIn) { send({ t: 'shown', is: true }); watch(); }
   else { app.tries = 0; connect(); }
 });

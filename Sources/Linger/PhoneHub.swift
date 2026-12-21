@@ -262,6 +262,10 @@ struct PhoneBook: Codable, Sendable {
             if let id = v.watching, pinnedFor[id] == v.link.id { pin(id, to: v) }
         case .unwatch: leave(v); updateOnPhone()
         case .fit: if let id = v.watching { pin(id, to: v) }
+        case .scroll(let lines, let column, let row):
+            // Not typing: the size stays where it is, and nothing is refused out loud.
+            guard let id = v.watching, let c = model.controllers[id], c.takesKeys, !model.away.contains(id) else { return }
+            c.view.scrollFromPhone(lines: lines, column: column, row: row)
         case .keys(let text), .paste(let text):
             guard let id = v.watching, let c = model.controllers[id] else { return }
             guard c.takesKeys, !model.away.contains(id) else { v.link.send(.refused("This terminal isn’t connected right now, so nothing was sent.")); return }

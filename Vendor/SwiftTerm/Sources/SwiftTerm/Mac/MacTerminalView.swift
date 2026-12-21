@@ -4700,6 +4700,41 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
             showOverlayScroller()
         }
     }
+
+    /// A finger on a phone that shows this terminal moved `lines` rows, more than zero towards
+    /// what came before, over the cell at `column` and `row`. It goes where the wheel would go:
+    /// to a program that takes the mouse, as wheel reports at that cell, or to a full-screen
+    /// program as cursor keys (Alternate Scroll Mode). The history isn't scrolled here: the phone
+    /// scrolls its own copy. Shares the wheel's budget. Answers whether the program was told.
+    @discardableResult
+    public func scrollFromPhone(lines: Int, column: Int, row: Int) -> Bool {
+        guard lines != 0 else { return false }
+        let (route, cols, rows) = withTerminal { terminal -> (ProgramScrollRoute, Int, Int) in
+            let route = ProgramScrollRouting.route(
+                allowMouseReporting: allowMouseReporting, shiftBypassesMouseReporting: false,
+                mouseTracking: terminal.mouseMode != .off, alternateBuffer: terminal.isDisplayBufferAlternate,
+                alternateScrollMode: terminal.alternateScrollMode)
+            return (route, terminal.cols, terminal.rows)
+        }
+        let up = lines > 0
+        switch route {
+        case .mouse:
+            let reports = wheelReportBudget.grant(WheelReportBudget.requestedKeys(lineCount: lines))
+            let col = max(0, min(cols - 1, column)), row = max(0, min(rows - 1, row))
+            let cell = cellDimension ?? CGSize(width: 1, height: 1)
+            let pixelX = Int((CGFloat(col) + 0.5) * cell.width), pixelY = Int((CGFloat(row) + 0.5) * cell.height)
+            for _ in 0..<reports {
+                sendMouseEvent(button: up ? 4 : 5, release: false, col: col, row: row, pixelX: pixelX, pixelY: pixelY)
+            }
+            return reports > 0
+        case .cursorKeys:
+            let keys = wheelReportBudget.grant(WheelReportBudget.requestedKeys(lineCount: lines))
+            for _ in 0..<keys { if up { sendKeyUp() } else { sendKeyDown() } }
+            return keys > 0
+        case .none:
+            return false
+        }
+    }
     
     private var cursorRectsSnapshot: [NSRect] = []
 

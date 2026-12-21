@@ -19,6 +19,9 @@ import Testing
             (#"{"t":"close","id":"a","force":true}"#, .close(id: "a", force: true)),
             (#"{"t":"answer","id":"a","question":"Proceed?","choice":1}"#, .answer(id: "a", question: "Proceed?", choice: 1)),
             (#"{"t":"fit"}"#, .fit),
+            (#"{"t":"scroll","lines":3,"column":10,"row":5}"#, .scroll(lines: 3, column: 10, row: 5)),
+            (#"{"t":"scroll","lines":-2,"column":0,"row":0}"#, .scroll(lines: -2, column: 0, row: 0)),
+            (#"{"t":"scroll","lines":9999,"column":999,"row":-4}"#, .scroll(lines: 200, column: 399, row: 0)),
             (#"{"t":"seen","id":"a"}"#, .seen(id: "a")),
             (#"{"t":"paste","text":"two\nlines"}"#, .paste("two\nlines")),
             (#"{"t":"shown","is":false}"#, .shown(false)),
@@ -33,6 +36,8 @@ import Testing
     @Test func nonsenseFromAPhoneIsRefused() {
         for text in [#"{"t":"fly"}"#, #"{"t":"watch","id":"a"}"#, #"{"t":"watch","id":7,"cols":1,"rows":1}"#, #"{"t":"keys"}"#, #"["keys"]"#, "keys", "",
                      #"{"t":"answer","id":"a","question":"Q","choice":"1"}"#, #"{"t":"close","id":"a","force":"yes"}"#, #"{"t":"open","machine":""}"#,
+                     #"{"t":"scroll","lines":0,"column":1,"row":1}"#, #"{"t":"scroll","lines":"3","column":1,"row":1}"#,
+                     #"{"t":"scroll","lines":true,"column":1,"row":1}"#, #"{"t":"scroll","lines":3}"#,
                      #"{"t":"shown","is":"no"}"#, #"{"t":"unlock","credential":"c","authenticator":"%%","client":"Yw","signature":"cw"}"#,
                      #"{"t":"push","endpoint":"http://web.push.apple.com/x","p256dh":"k","auth":"a"}"#, #"{"t":"push","endpoint":"https://127.0.0.1/x","p256dh":"k","auth":"a"}"#] {
             #expect(FromPhone.read(text) == nil, "\(text)")

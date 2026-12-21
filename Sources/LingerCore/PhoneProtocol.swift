@@ -15,6 +15,9 @@ public enum FromPhone: Equatable, Sendable {
     case keys(String)
     /// The terminal being watched takes the phone's size again, after the Mac took it back.
     case fit
+    /// A finger moved over the terminal being watched: `lines` rows, more than zero towards what came before, over the cell at `column` and `row`.
+    /// Only for a program that takes the mouse or fills the screen; otherwise the phone scrolls its own copy.
+    case scroll(lines: Int, column: Int, row: Int)
     /// Looked at on the phone, so what is new there isn't new any more.
     case seen(id: String)
     /// A new terminal on this Mac, or on a machine.
@@ -69,6 +72,9 @@ public enum FromPhone: Equatable, Sendable {
         case "unwatch": return .unwatch
         case "keys": guard let text = string("text", limit: mostKeys) else { return nil }; return .keys(text)
         case "fit": return .fit
+        case "scroll":
+            guard let lines = number("lines"), lines != 0, let column = number("column"), let row = number("row") else { return nil }
+            return .scroll(lines: min(max(lines, -rows.upperBound), rows.upperBound), column: min(max(column, 0), columns.upperBound - 1), row: min(max(row, 0), rows.upperBound - 1))
         case "seen": guard let id = string("id", limit: 64) else { return nil }; return .seen(id: id)
         case "open":
             if o["machine"] == nil { return .open(machine: nil) }

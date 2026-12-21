@@ -281,6 +281,30 @@ extension Windows {
         }
     }
 
+    @Test func aFingerOnThePhoneScrollsAProgramAsTheWheelWouldAndLeavesTheSize() async {
+        await phoneRig { r, hub, port in
+            guard let p = await paired(hub, port) else { Issue.record("not paired"); return }
+            let id = r.here, c = r.controller(id)
+            // Someone is typing on the Mac, so the phone only looks.
+            c.usedOnMac = Date()
+            p.phone.send(["t": "watch", "id": id, "cols": 50, "rows": 16])
+            guard await p.phone.next("watching") != nil else { Issue.record("not watching"); return }
+            // A program that asks for the mouse gets the wheel, at the cell under the finger.
+            r.type("stty raw -echo; printf '\\033[?1000h\\033[?1006h'; h=$(dd bs=1 count=20 2>/dev/null | xxd -p); stty sane; printf '\\033[?1000l\\033[?1006l'; echo \"mouse-$h\"\r", in: id)
+            #expect(await r.wait { c.view.withTerminal { $0.mouseMode != .off } }, "\(r.screen(id))")
+            p.phone.send(["t": "scroll", "lines": 2, "column": 4, "row": 3])
+            #expect(await r.wait { r.screen(id).contains("mouse-1b5b3c36343b353b344d1b5b3c36343b353b344d") }, "\(r.screen(id))")
+            #expect(c.view.pinnedSize == nil, "scrolling isn't typing: the Mac keeps its size")
+            // A full-screen program without the mouse gets cursor keys, as Alternate Scroll Mode asks.
+            #expect(await r.ready(id))
+            r.type("stty raw -echo; printf '\\033[?1049h\\033[?1l'; h=$(dd bs=1 count=6 2>/dev/null | xxd -p); stty sane; printf '\\033[?1049l'; echo \"keys-$h\"\r", in: id)
+            #expect(await r.wait { c.view.withTerminal { $0.isDisplayBufferAlternate } }, "\(r.screen(id))")
+            p.phone.send(["t": "scroll", "lines": -2, "column": 0, "row": 0])
+            #expect(await r.wait { r.screen(id).contains("keys-1b5b421b5b42") }, "\(r.screen(id))")
+            #expect(c.view.pinnedSize == nil)
+        }
+    }
+
     static func text(of bytes: [UInt8], _ cols: Int, _ rows: Int) -> String {
         let t = Terminal(delegate: Silent(), options: TerminalOptions(cols: cols, rows: rows, scrollback: 1000))
         t.feed(byteArray: bytes)

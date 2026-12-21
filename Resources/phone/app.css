@@ -93,7 +93,8 @@ h2 button.add { font-size: 24px; font-weight: 300; line-height: 1; color: var(--
 #macsize span { flex: 1; }
 #macsize[hidden] { display: none; }
 #macsize .quiet { font-size: 15px; min-height: 32px; }
-#screen { flex: 1; min-height: 0; background: var(--terminal); padding: 6px 4px 0 6px; overflow: auto; -webkit-overflow-scrolling: touch; }
+/* Up and down with a finger are handled in app.js (xterm.js only scrolls with a wheel); sideways stays the browser's. */
+#screen { flex: 1; min-height: 0; background: var(--terminal); padding: 6px 4px 0 6px; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x; }
 #screen .xterm { height: 100%; }
 #screen .xterm-viewport, #screen .xterm-screen, #screen .xterm { background-color: var(--terminal) !important; }
 #screen .xterm-helper-textarea { pointer-events: none; }
