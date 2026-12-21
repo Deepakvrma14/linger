@@ -5,7 +5,7 @@
 <h1 align="center">Linger</h1>
 
 <p align="center">
-  <b>A terminal for your Mac and your iPhone, made for working with Claude Code.</b><br>
+  <b>A terminal for your Mac and your iPhone, for long days with Claude Code.</b><br>
   Nothing you start gets lost. The chat that needs you is always at the top.<br>
   And when you leave your desk, your Mac comes along in your pocket.
 </p>
