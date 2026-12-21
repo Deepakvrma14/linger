@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en" class="plain" data-tone="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Linger, a terminal for your Mac and your iPhone</title>
+<meta name="description" content="A free, open-source Mac terminal for working with Claude Code. Every terminal has a name and its place, work on your servers goes on when the laptop sleeps, the chat that needs you comes to the top, and your iPhone takes all of it along, on any network.">
+<meta name="theme-color" content="#CFCECB">
+<meta property="og:title" content="Every terminal in its place. On your Mac and your iPhone.">
+<meta property="og:description" content="Linger is a free, open-source Mac terminal for working with Claude Code. Your iPhone comes along. No account, nothing sent anywhere but your own devices.">
+<meta property="og:image" content="https://deepakvrma14.github.io/linger/pictures/share.jpg">
+<meta property="og:url" content="https://deepakvrma14.github.io/linger/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.classList.remove("plain"); if (location.protocol !== "file:") document.head.append(Object.assign(document.createElement("link"), { rel: "preload", href: "fonts/cooper-hewitt-500.woff2", as: "font", type: "font/woff2", crossOrigin: "" }))</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+
+<!-- The room with the laptop. Everything you read or press lies in front of it. -->
+<canvas id="room" aria-hidden="true"></canvas>
+
+<header class="bar">
+  <a class="mark" href="#tidy" aria-label="Linger, to the top"><svg viewBox="0 0 44 22" width="35" height="18" aria-hidden="true"><path d="M2 4.4 4.7 1.8 13.6 11l-8.9 9.2L2 17.6 8.4 11z"/><rect x="17" y="3.4" width="6.4" height="15.2" rx="1.6"/><rect x="26" y="3.4" width="6.4" height="15.2" rx="1.6"/><rect class="lit" x="35" y="3.4" width="6.4" height="15.2" rx="1.6"/></svg><span>Linger</span></a>
+  <span class="end"><button class="waits" type="button" data-do="alerts" hidden><i></i><span>1 is waiting</span></button><time class="clock" aria-hidden="true">Thu 15:24</time><a class="source" href="https://github.com/Deepakvrma14/linger">GitHub</a><a class="get" href="#get">Download</a></span>
+</header>
+
+<main id="main">
+
+<section class="scene light" id="tidy" style="--len:3.6">
+  <div class="front">
+    <h1 class="sign">Every terminal <br>in its place.</h1>
+    <div class="say low stay" data-from="-1" data-to=".2">
+      <p class="lead">Linger is a terminal for the Mac that stays tidy through long days with Claude Code. Everything you have running is a line in one window<span class="more">, with its own name, what it’s doing right now, and a place that doesn’t change</span>. And all of it comes along on your iPhone.</p>
+      <p class="do"><a class="button" href="#get">Download for Mac</a><button class="button quiet" type="button" data-do="tidy">Tidy up</button></p>
+      <p class="fine">Free and open source. No account, nothing sent anywhere but your own devices.<br><button class="link" type="button" data-do="hunt">One of these windows is the api log. Can you find it?</button></p>
+    </div>
+    <div class="say low beat" data-from=".24" data-to=".56"><p class="lead">That’s nine windows, and every one of them is called zsh or ssh. Lining them up makes it neater. You still have to read each one to find the one you want.</p></div>
+    <div class="say low beat" data-from=".6" data-to="1.06"><p class="lead">In Linger each gets a line instead. What runs on your Mac is at the top, every server has its own group below, and the window stays the only one.</p></div>
+  </div>
+</section>
+
+<section class="scene light" id="order" style="--len:2.2">
+  <div class="front">
+    <div class="say">
+      <h2>You know which is which.</h2>
+      <p>A terminal is named after its folder or what its chat is about, unless you name it yourself. The name stays the same whatever runs in it, so your eyes can learn where it is.<span class="more"> The small line below says what’s going on.</span></p>
+      <div class="ways" role="group" aria-label="Ways to find a terminal">
+        <button type="button" data-way="list" aria-pressed="true"><b>One list</b><span>Two lines for each terminal, always in the same order.</span></button>
+        <button type="button" data-way="overview" aria-pressed="false"><b>All at a glance</b><kbd>⌘E</kbd><span>Every terminal with its last lines.</span></button>
+        <button type="button" data-way="beside" aria-pressed="false"><b>Side by side</b><kbd>⌘D</kbd><span>For when you need to see two at once.</span></button>
+        <button type="button" data-way="anywhere" aria-pressed="false"><b>Go anywhere</b><kbd>⌘K</kbd><span>Type a few letters of a name, a server or a folder.</span></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="scene dark" id="lid" style="--len:2.5">
+  <div class="front">
+    <h2 class="sign">Close the lid. <br>The work goes on.</h2>
+    <div class="say low">
+      <p class="lead">What you run on your servers keeps running when the laptop sleeps, the Wi-Fi drops or you quit the app. Open it again and everything is where it was.</p>
+      <p class="do"><button class="button" type="button" data-do="close">Close the lid</button></p>
+    </div>
+    <p class="hint" aria-hidden="true"><svg viewBox="0 0 16 34" width="13" height="28"><path d="M7 0h2v29.200l5.300-5.300 1.400 1.400L8 33 .3 25.300l1.400-1.400L7 29.200z"/></svg><span>Pull the lid down,<br>or scroll</span></p>
+  </div>
+</section>
+
+<section class="scene dark" id="night" style="--len:3" aria-label="Overnight">
+  <div class="front">
+    <div class="say beat" data-from="0" data-to=".3"><h2>You go to bed.</h2><p>The laptop sleeps. The copy job on your server doesn’t notice.</p></div>
+    <div class="say beat" data-from=".3" data-to=".62"><h2>It keeps counting.</h2><p>Nobody is connected. There was no tmux to start, no nohup to remember, nothing to do before you left.</p></div>
+    <div class="say beat" data-from=".62" data-to="1.1"><h2>At 3:12 it’s done, and it has a question.</h2><p>It holds on to that until you’re up.</p></div>
+    <div class="job" aria-hidden="true"><i class="dot"></i><p><b>Backfill orders</b><span class="what">warehouse: batch 3,214 of 9,400</span></p><span class="track"><span></span></span></div>
+  </div>
+</section>
+
+<section class="scene light" id="alerts" style="--len:2.5">
+  <div class="front">
+    <div class="say">
+      <h2>The one that needs you comes to you.</h2>
+      <p>Why alerts? Because with Claude Code busy in five places, the hard part is noticing that one of them has stopped to ask. Linger puts the question at the top of whichever terminal you’re in, with its answers as buttons.<span class="more"> You never have to go and look.</span></p>
+      <div class="line" data-state="asks"><i class="dot"></i><p><b>Backfill orders</b> <span>asks: Switch over to the new table now?</span></p><span class="answers"><button type="button" data-answer="yes">Yes</button><button type="button" data-answer="no">Not yet</button></span></div>
+      <p class="small">In another app? Your Mac tells you, and you can answer right in the notification. Away from the Mac? Your iPhone tells you. A long command that ends says so as well. Amber means somebody is waiting for you, and is used for nothing else.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sheet light" id="phone">
+  <div class="pocket">
+    <div>
+      <h2>Your Mac, in your pocket.</h2>
+      <p class="lead">Get up from the desk and take every terminal along. Your iPhone shows the same terminals and chats as the Mac, as they change. Answer the chat that asks, or type into any of them, on any network.</p>
+      <dl class="facts">
+        <div><dt>Wherever you are</dt><dd>Home, the office, 5G on the train. Linger reaches your Mac through Tailscale, a private network of your own devices, free for personal use.</dd></div>
+        <div><dt>Never on the internet</dt><dd>Only your own devices can reach it. A new phone needs a code from the Mac once, and after that Face ID.</dd></div>
+        <div><dt>It tells you</dt><dd>When a chat stops to ask, your iPhone shows the question, with the answers as buttons.</dd></div>
+        <div><dt>No App Store</dt><dd>It opens in Safari and goes on your Home Screen like an app. For iOS 16.4 or later.</dd></div>
+      </dl>
+    </div>
+    <figure class="phones"><img src="pictures/phones.webp" width="1440" height="1500" alt="Two iPhones with Linger: the list of terminals with one asking a question, and a terminal with its keyboard." loading="lazy"></figure>
+  </div>
+</section>
+
+<section class="scene light" id="quick" style="--len:2.2">
+  <div class="front">
+    <div class="say">
+      <h2>One command, then gone.</h2>
+      <p>Why a quick terminal? Because some commands are over before you’ve found a window for them. Press <kbd>⌃⌥Space</kbd> in any app, type, read, press <kbd>esc</kbd>. No tab is left behind. If it turns into something longer, <kbd>⌘↩</kbd> keeps it.</p>
+      <form class="try" autocomplete="off">
+        <label for="type">Type here, the laptop types along</label>
+        <div class="field"><span aria-hidden="true">%</span><input id="type" name="type" type="text" spellcheck="false" autocapitalize="off" autocorrect="off" enterkeyhint="go" placeholder="openssl rand -hex 16"><button class="button" type="submit">Run</button></div>
+        <p class="chips"><button type="button">openssl rand -hex 16</button><button type="button">lsof -i :3000</button><button type="button">TZ=Asia/Tokyo date</button></p>
+      </form>
+      <p class="answer" aria-live="polite"></p>
+    </div>
+  </div>
+</section>
+
+<section class="scene light" id="machines" style="--len:2.2">
+  <div class="front">
+    <div class="say">
+      <h2>Go on, pull the plug.</h2>
+      <p>Your servers come straight from <code>~/.ssh/config</code>. The first time, Linger asks whether it may keep your work going there<span class="more">: one small program in one folder, and you can have it removed again</span>. From then on a lost connection is one line of text, and it comes back by itself.</p>
+      <p class="do"><button class="button" type="button" data-do="plug" aria-pressed="false">Pull the plug</button><button class="button quiet" type="button" data-do="slow" aria-pressed="false">Make it slow</button></p>
+      <p class="answer" aria-live="polite"></p>
+      <ul class="plain-list">
+        <li>When a server is slow, it says why: which program keeps the disk busy, or how far away it is.</li>
+        <li>Paste a screenshot into Claude Code running there. It’s uploaded, and its path is typed for you.</li>
+        <li>Copy from a chat on the server, paste on your Mac.</li>
+      </ul>
+    </div>
+    <p class="tag" aria-hidden="true"><b>warehouse</b><span>batch 6,120 of 9,400</span></p>
+  </div>
+</section>
+
+<section class="scene light" id="databases" style="--len:2.1">
+  <div class="front">
+    <div class="say right">
+      <h2>The tables are one tab over.</h2>
+      <p>Dev, staging, preprod and prod, with every database on them. Click a table and read, sort, filter, follow an id to the row it means, or write the SQL yourself. What’s called prod is red and can only be looked at.</p>
+      <div class="do"><span class="pick" role="group" aria-label="Database"><button type="button" data-database="dev" aria-pressed="true">dev</button><button type="button" data-database="prod" aria-pressed="false">prod</button></span><button class="button" type="button" data-do="change">Change a value</button></div>
+      <p class="answer" aria-live="polite"></p>
+      <p class="small">Change a value right in the table. Nothing reaches the database before you press <kbd>⌘S</kbd>, and <em>Put Back</em> undoes what you saved.</p>
+    </div>
+  </div>
+</section>
+
+<section class="scene light" id="light" style="--len:2.3">
+  <div class="front">
+    <p class="sign">21.6 MB</p>
+    <div class="say up">
+      <h2>One plate is one Linger.</h2>
+      <p>That is the whole download. The other stacks are what you’d wait for elsewhere, in the same plates. It’s drawn by the Mac itself, with no browser inside, and while it waits for you it takes 0.1% of one processor core.</p>
+      <p class="small">What a program prints is on the screen after 18 milliseconds. Apple’s own Terminal took 52 on the same MacBook Air.</p>
+    </div>
+    <ol class="stacks" aria-label="Size of the download"></ol>
+  </div>
+</section>
+
+<section class="sheet light" id="compare">
+  <h2>Add up what the rest costs you.</h2>
+  <p class="lead">A tidy terminal, work that outlives the connection, alerts from Claude Code, your databases, and all of it on your phone. Elsewhere that’s three or four apps. Tick the ones you’d pay for.</p>
+  <div class="bill">
+    <fieldset><legend class="off">Apps you pay for</legend>
+      <label><input type="checkbox" value="240" checked><span><b>Warp</b> Build plan</span><span class="price">$20 a month</span></label>
+      <label><input type="checkbox" value="120" checked><span><b>Termius</b> Pro</span><span class="price">$10 a month</span></label>
+      <label><input type="checkbox" value="99" checked><span><b>TablePlus</b> for one Mac</span><span class="price">$99 once</span></label>
+      <label><input type="checkbox" value="180"><span><b>cmux</b> Plus</span><span class="price">$15 a month</span></label>
+    </fieldset>
+    <p class="total"><span>In the first year</span><output>$459</output></p>
+    <p class="total mine"><span>Linger, this year and the next</span><b>$0</b></p>
+  </div>
+  <div class="wide" tabindex="0" role="region" aria-label="Comparison with other apps">
+  <table>
+    <thead><tr><th scope="col"></th><th scope="col">Price</th><th scope="col">Download</th><th scope="col">Work survives a lost connection</th><th scope="col">Says when an agent asks</th><th scope="col">Shows your Postgres tables</th></tr></thead>
+    <tbody>
+      <tr class="mine"><th scope="row">Linger</th><td data-label="Price">Free, open source</td><td data-label="Download">21.6 MB</td><td data-label="Survives a lost connection">Yes</td><td data-label="When an agent asks">Yes, and takes your answer</td><td data-label="Postgres tables">Yes</td></tr>
+      <tr><th scope="row">Ghostty</th><td data-label="Price">Free</td><td data-label="Download">34 MB</td><td data-label="Survives a lost connection">With tmux</td><td data-label="When an agent asks">Shows what programs send</td><td data-label="Postgres tables" class="no">No</td></tr>
+      <tr><th scope="row">cmux</th><td data-label="Price">Free, plans from $15 a month</td><td data-label="Download">78 MB</td><td data-label="Survives a lost connection">Yes, with its own ssh command</td><td data-label="When an agent asks">Yes</td><td data-label="Postgres tables" class="no">No</td></tr>
+      <tr><th scope="row">iTerm2</th><td data-label="Price">Free</td><td data-label="Download">81 MB</td><td data-label="Survives a lost connection">With tmux</td><td data-label="When an agent asks">With triggers you set up</td><td data-label="Postgres tables" class="no">No</td></tr>
+      <tr><th scope="row">TablePlus</th><td data-label="Price">$99, free with two tabs</td><td data-label="Download">166 MB</td><td data-label="Survives a lost connection" class="no">Not a terminal</td><td data-label="When an agent asks" class="no">Not a terminal</td><td data-label="Postgres tables">Yes, and many other kinds</td></tr>
+      <tr><th scope="row">Termius</th><td data-label="Price">Free, Pro $10 a month</td><td data-label="Download">192 MB</td><td data-label="Survives a lost connection">Reconnects, tmux for the rest</td><td data-label="When an agent asks" class="no">Not in its docs</td><td data-label="Postgres tables" class="no">No</td></tr>
+      <tr><th scope="row">Warp</th><td data-label="Price">Free, Build $20 a month</td><td data-label="Download">338 MB</td><td data-label="Survives a lost connection">With tmux</td><td data-label="When an agent asks">Yes, after a setup</td><td data-label="Postgres tables" class="no">No</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small">Prices and downloads as their makers listed them on 17 December 2026, for Macs with Apple silicon. They do plenty that Linger doesn’t: Warp and cmux come with agents of their own, Termius runs on phones, TablePlus opens far more kinds of database.</p>
+</section>
+
+<section class="scene dark" id="looks" style="--len:2">
+  <div class="front">
+    <div class="say">
+      <h2>Five looks for long days.</h2>
+      <p>Pick one, and the wall is painted to match. Linger can also change with your Mac from light to dark. Text never falls below a contrast of 7 to 1, whichever you choose.</p>
+      <div class="swatches" role="group" aria-label="Look">
+        <button type="button" data-look="dusk" aria-pressed="false"><i></i>Dusk</button><button type="button" data-look="moss" aria-pressed="true"><i></i>Moss</button><button type="button" data-look="ink" aria-pressed="false"><i></i>Ink</button><button type="button" data-look="day" aria-pressed="false"><i></i>Day</button><button type="button" data-look="sand" aria-pressed="false"><i></i>Sand</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sheet light" id="everything">
+  <div class="finder">
+    <div>
+      <h2>Everything it does.</h2>
+      <label class="search"><span class="off">Search the list</span><input type="search" placeholder="Try “paste”, “prod” or “lost”" spellcheck="false" autocomplete="off"></label>
+      <ul class="all"></ul>
+      <p class="none" hidden>Nothing with that word. Maybe it should have it.</p>
+    </div>
+    <figure class="shot"><img src="pictures/anywhere.webp" width="2120" height="1378" alt="" loading="lazy"><figcaption></figcaption></figure>
+  </div>
+</section>
+
+<section class="scene light" id="yours" style="--len:1.9">
+  <div class="front">
+    <div class="say wide-say">
+      <h2>It runs on your Mac. That’s the whole arrangement.</h2>
+      <dl class="facts">
+        <div><dt>No login</dt><dd>There is no Linger account, so there’s nothing to sign in to, and nobody to send you mail. Only the iPhone needs one, a free one at Tailscale.</dd></div>
+        <div><dt>No server of ours</dt><dd>Linger connects to the servers and databases you name. With the iPhone on, also to Tailscale, and to Apple for your phone’s notifications. Nothing else, not even to look for updates.</dd></div>
+        <div><dt>Nothing counted</dt><dd>No tracking, no statistics, no crash reports. What you type stays where you type it.</dd></div>
+        <div><dt>Your files, as they are</dt><dd>It reads <code>~/.ssh/config</code> and your shell’s settings, and never changes them. What it remembers is in files only you can read, without the lines that look like passwords.</dd></div>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section class="scene light" id="next" style="--len:2.3">
+  <div class="front">
+    <div class="say across">
+      <h2>Make it yours.</h2>
+      <dl class="facts three">
+        <div><dt>Open source</dt><dd>Every line is on GitHub, under the MIT licence. Read it, build it yourself, keep your own copy.</dd></div>
+        <div><dt>Ask Claude Code</dt><dd>Say what you’d like different, and it changes Linger for you. Tests guard every part, so it knows when something broke.</dd></div>
+        <div><dt>Coming next</dt><dd>Take your setup to your other Mac as one file: names, servers, looks, shortcuts. Still no account.</dd></div>
+      </dl>
+      <p class="do"><button class="button quiet" type="button" data-do="prompt">Copy a prompt for Claude Code</button></p>
+      <p class="answer" aria-live="polite"></p>
+    </div>
+    <p class="parcel" aria-hidden="true"><svg viewBox="0 0 44 22" width="30" height="15"><path d="M2 4.4 4.7 1.8 13.6 11l-8.9 9.2L2 17.6 8.4 11z"/><rect x="17" y="3.4" width="6.4" height="15.2" rx="1.6"/><rect x="26" y="3.4" width="6.4" height="15.2" rx="1.6"/><rect x="35" y="3.4" width="6.4" height="15.2" rx="1.6"/></svg>My setup</p>
+  </div>
+</section>
+
+<section class="sheet light" id="film">
+  <h2>All of it in 75 seconds.</h2>
+  <div class="player"><video poster="pictures/film.jpg" width="2560" height="1440" playsinline preload="none"><source src="film-small.mp4" type="video/mp4" media="(max-width: 900px)"><source src="film.mp4" type="video/mp4"></video><button class="play" type="button" data-do="play" aria-label="Play the film"><svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="M7 4.2v15.6a.8.8 0 0 0 1.2.7l12.6-7.8a.8.8 0 0 0 0-1.4L8.200 3.500A.8.8 0 0 0 7 4.200z"/></svg></button></div>
+</section>
+
+<section class="scene dark" id="get" style="--len:1.9">
+  <div class="front">
+    <h2 class="sign">Leave something <br>running tonight.</h2>
+    <div class="say low">
+      <p class="do"><a class="button" href="#get" data-do="download">Download for Mac</a><a class="button quiet" href="https://github.com/Deepakvrma14/linger">Source on GitHub</a></p>
+      <p class="answer" aria-live="polite"></p>
+      <p class="small">Free and open source, 21.6 MB. For macOS 14 or later, on Apple silicon and Intel. The iPhone part needs iOS 16.4 or later.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sheet dark" id="questions">
+  <h2>Before you ask</h2>
+  <div class="questions">
+    <details><summary>Is it really free?</summary><p>Yes. There is no paid version, no trial and no plan that starts later.</p></details>
+    <details><summary>Is it open source?</summary><p>Yes, under the MIT licence. The source is on GitHub, with everything needed to build it yourself.</p></details>
+    <details><summary>What does it put on my server?</summary><p>If you say yes, one small program in the folder <code>~/.linger</code>. Nothing else there changes, and Settings can take it away again. If you say no, you get an ordinary SSH login.</p></details>
+    <details><summary>Does work on my Mac go on as well?</summary><p>It survives closing the window and quitting Linger. While the Mac sleeps it sleeps too, and a restart ends it. Your terminals then open again in their folders.</p></details>
+    <details><summary>Which chats can ask me something?</summary><p>Claude Code, on your Mac and on your servers. Any other program runs in Linger like in every terminal, only without the question at the top.</p></details>
+    <details><summary>What do I need for the iPhone?</summary><p>iOS 16.4 or later, and Tailscale on the iPhone and the Mac, which is free for personal use. No App Store and no paid plan: Linger opens in Safari and goes on your Home Screen. Its iPhone page on the Mac walks you through it, once.</p></details>
+    <details><summary>Can anyone else reach my Mac?</summary><p>No. Only devices in your own tailnet can reach it, and of those only a phone you paired with a code from the Mac, unlocked with Face ID. Linger is never put on the open internet.</p></details>
+    <details><summary>Does my Mac have to stay on?</summary><p>For the iPhone, yes. While phone access is on and the Mac is charging, it doesn’t go to sleep by itself. Closing the lid still puts it to sleep.</p></details>
+    <details><summary>Why does macOS ask before it opens?</summary><p>Linger isn’t signed with a paid Apple certificate, so macOS asks once. Open System Settings, then Privacy &amp; Security, and click Open Anyway.</p></details>
+    <details><summary>Do I have to change my shell?</summary><p>No. zsh and bash work as they are, with your prompt, your aliases and your settings.</p></details>
+    <details><summary>Which databases?</summary><p>Postgres. The <code>psql</code> tools have to be on your Mac for it: <code>brew install libpq</code>.</p></details>
+  </div>
+  <footer><p>Made by Deepak Verma. Open source, MIT licence, <a href="https://github.com/Deepakvrma14/linger">on GitHub</a>.</p><p><a href="#tidy">Back to the mess</a></p></footer>
+</section>
+</main>
+
+<!-- What the Mac shows when you are somewhere else. -->
+<aside class="banner" aria-label="Notification" hidden><img src="icon.png" width="36" height="36" alt=""><div><p><b>Backfill orders</b></p><p>asks: Switch over to the new table now?</p><p class="answers"><button type="button" data-answer="yes">Yes</button><button type="button" data-answer="no">Not yet</button></p></div><button class="shut" type="button" aria-label="Close">×</button></aside>
+
+<noscript><style>.bar { position: absolute } .swatches, #alerts .answers, .search, .none { display: none }</style></noscript>
+<script src="page.js" defer onerror="document.documentElement.classList.add('plain')"></script>
+</body>
+</html>
